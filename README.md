@@ -2,7 +2,7 @@
 
 RSS предназначен для поддержки деятельности предприятий малого розничного бизнеса.
 
-Границы первого пилота и System Analysis согласованы. Следующий этап — оценка вариантов реализации и Architecture / Design; технический стек ещё не утверждён.
+Границы первого пилота, System Analysis и Architecture / Detailed Design согласованы. Следующий этап — Implementation / Integration backend первого среза (#21); техническая осуществимость и верификация ещё предстоят.
 
 [Product Vision v0.1](docs/product-vision.md) — видение продукта и контекст первой итерации.
 
@@ -12,7 +12,7 @@ RSS предназначен для поддержки деятельности 
 
 [System Analysis v0.1](docs/system-analysis.md) — ACCEPTED: интегрированная аналитическая спецификация, системные требования и определение V&V первого среза (#21).
 
-[Architecture / Detailed Design v0.1](docs/architecture-design.md) — PROPOSED: архитектура backend, хранение, HTTP API и план реализации первого среза (#21).
+[Architecture / Detailed Design v0.1](docs/architecture-design.md) — ACCEPTED: архитектура backend, хранение, HTTP API и план реализации первого среза (#21).
 
 ## Как начать работу
 
