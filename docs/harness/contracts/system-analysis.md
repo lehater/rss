@@ -1,6 +1,6 @@
 # System Analysis — составной контракт v0.1
 
-**Статус — PROPOSED.** Область [#31](https://github.com/lehater/rss/issues/31), пакеты #43–45. Состав и зависимости типов определяет [Engineering Roadmap](../roadmap.md#system-analysis). Методика — [rss-system-analysis](../../../.agents/skills/rss-system-analysis/SKILL.md).
+**Статус — ACCEPTED.** Методологическая достаточность и [нативная проверка skill](https://github.com/lehater/rss/pull/52#issuecomment-7375651367) приняты с ограничениями свидетельств; практическую эффективность оценивать на реальных продуктовых работах. Область [#31](https://github.com/lehater/rss/issues/31), пакеты #43–45. Состав и зависимости типов определяет [Engineering Roadmap](../roadmap.md#system-analysis). Методика — [rss-system-analysis](../../../.agents/skills/rss-system-analysis/SKILL.md).
 
 ## Общее условие достаточности
 
