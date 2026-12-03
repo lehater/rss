@@ -1,6 +1,6 @@
 # Engineering Coordination
 
-**Статус — PROPOSED.** Предложение по [Issue #8](https://github.com/lehater/rss/issues/8) развивает принятый [Skeleton](../harness-design.md#минимальный-физический-skeleton-v01). Применяются [правила репозитория](../repository.md), [инженерные принципы](../engineering.md), [политика данных](../privacy.md) и [согласованный порядок участия человека](../harness-design.md#human-in-the-loop--согласованная-сквозная-политика).
+**Статус — ACCEPTED.** Координатор принял методику по [Issue #8](https://github.com/lehater/rss/issues/8) в рамках [PR #17](https://github.com/lehater/rss/pull/17). Методика развивает принятый [Skeleton](../harness-design.md#минимальный-физический-skeleton-v01). Применяются [правила репозитория](../repository.md), [инженерные принципы](../engineering.md), [политика данных](../privacy.md) и [согласованный порядок участия человека](../harness-design.md#human-in-the-loop--согласованная-сквозная-политика).
 
 ## От запроса к следующей задаче
 
