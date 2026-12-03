@@ -1,6 +1,6 @@
 # Product Master Data RSS — исследование предметной основы первого пилота
 
-Статус: **RESEARCH / PROPOSED**. Дата: 2026-12-03. Задача: [#55](https://github.com/lehater/rss/issues/55).
+Статус: **RESEARCH / ACCEPTED** — [принят исследовательский результат](https://github.com/lehater/rss/issues/55#issuecomment-7379320241); предметные предложения остаются входом для согласования Domain Model, а не утверждёнными требованиями. Дата исследования: 2026-12-03. Задача: [#55](https://github.com/lehater/rss/issues/55).
 
 ## 1. Назначение, основания и пределы
 
