@@ -1,6 +1,6 @@
 # Engineering Harness — рабочее проектирование
 
-Статус: WORKING / PROPOSED. Документ не является самостоятельным набором действующих инструкций. Статусы принятых Skeleton, Roadmap и Artifact Contracts указаны в соответствующих материалах.
+Статус: WORKING / PROPOSED. Документ не является самостоятельным набором действующих инструкций. Статусы принятых результатов указаны в соответствующих материалах.
 Дата исходной фиксации: 2026-12-03.
 
 Документ консолидирует согласованные направления, ограничения, рабочие гипотезы и открытые вопросы проектирования. Действующие правила находятся в [AGENTS.md](../AGENTS.md), [engineering.md](engineering.md), [repository.md](repository.md) и [privacy.md](privacy.md). При противоречии не переопределять правила этим документом: согласовать изменение. Принятие документа как рабочего источника не означает утверждение всех содержащихся предложений.
@@ -51,7 +51,7 @@
 
 Предыдущие кандидаты: GitHub Spec Kit, OpenSpec, BMAD Method, Superpowers, Kiro, MBSE Skills, PM Skills, PlausibleBA, Business Analysis / UML Analysis Modelling / Software Architecture Skills (45ck), JGS SE Knowledge Packs, Agent Skills Spec Pack. Список — инвентарь потенциального переиспользования, не зависимости и не результаты текущей верификации. До выбора проверить актуальные реализации, назначение, ограничения, лицензии и доступные свидетельства практической эффективности. Особенно изучать переиспользование в Software Engineering. Не устанавливать комплекты целиком без основания; не повторять эксперименты, если достаточны опубликованные evaluations и опыт. Отличать существование, заявленные возможности и доказанную эффективность.
 
-Исследование кандидатов, выбор методик и проверка первых навыков описаны в предложении [Engineering Skills](harness/engineering-skills.md).
+Исследование кандидатов, выбор методик и проверка первых навыков описаны в принятой первой итерации [Engineering Skills](harness/engineering-skills.md).
 
 ## Предварительная модель инженерных результатов
 
@@ -78,7 +78,7 @@
 - [Iterating Development Workflows with Codex](https://developers.openai.com/cookbook/examples/codex/iterating-development-workflows-with-codex): пример адаптации harness, проверки и улучшения повторяемого workflow; не готовая обязательная методология RSS.
 - [AGENTS.md](https://agents.md/): исходный открытый формат, справочный источник.
 
-Различать нативный исполнительный harness Codex и проектируемую инженерную организацию поверх него. Проверка документации не заменяет проверку установленной версии CLI и практическую валидацию; они пока не проводились.
+Различать нативный исполнительный harness Codex и проектируемую инженерную организацию поверх него. Результаты последующей проверки навыков в установленной версии CLI приведены в [Engineering Skills](harness/engineering-skills.md#проверка-в-codex-cli).
 
 ## Уроки предыдущего harness (2026-12-03)
 
@@ -117,7 +117,7 @@
 | Общие инструкции | [AGENTS.md](../AGENTS.md), [engineering.md](engineering.md), [repository.md](repository.md), [privacy.md](privacy.md) | сохранять существующий вход и добавлять ссылки по мере появления документов |
 | Engineering Roadmap | [docs/harness/roadmap.md](harness/roadmap.md) | редакция v0.1 принята по Issue #7 |
 | Artifact Contracts | `docs/harness/contracts/<artifact-type>.md` | [первые два контракта приняты](#материалы-к-artifact-contracts) |
-| Engineering Skills | `.agents/skills/<skill-name>/SKILL.md` | создать при первой обоснованной методике, добавить ресурсы по необходимости |
+| Engineering Skills | `.agents/skills/<skill-name>/SKILL.md` | [первая итерация принята](harness/engineering-skills.md), ресурсы добавляются по необходимости |
 | Engineering Coordination | [docs/harness/coordination.md](harness/coordination.md), вход из [порядка работы](repository.md#порядок-работы) | методика принята по Issue #8 |
 | Execution State | GitHub Project и Issues, см. [repository.md](repository.md) | использовать с Bootstrap |
 | Product Artifacts | существующий `docs/`, например [Product Vision](product-vision.md) | сохранять текущие пути |
@@ -125,7 +125,7 @@
 
 Путь к карте Skeleton проходит через [AGENTS.md](../AGENTS.md) и [engineering.md](engineering.md). Ссылка на принятый Roadmap находится в engineering.md. Roadmap может ссылаться на существующие контракты, контракты — на Roadmap, skills — направлять к применимым документам от корня репозитория. Контракты и Roadmap размещаются в общей области `docs/harness/` для навигации и будущего переиспользования. Ссылки не равны автоматической загрузке. Конкретный продуктовый артефакт читается по необходимости; перечень типов не является реестром экземпляров. Никаких обязательных соответствий один артефакт = один файл = один skill.
 
-Официальные источники повторно проверены 2026-12-03: [Harness Engineering](https://openai.com/index/harness-engineering/) рекомендует краткую карту и версионируемые знания; [AGENTS.md](https://developers.openai.com/codex/guides/agents-md) подтверждает обнаружение инструкций; [Build skills](https://learn.chatgpt.com/docs/build-skills) подтверждает поиск .agents/skills от рабочего каталога до корня репозитория, явное и неявное использование; [Agent Skills Specification](https://agentskills.io/specification) определяет SKILL.md и опциональные ресурсы. Конкретная структура docs/harness/ — наше предложение, не требование OpenAI. Нативное обнаружение проверено по документации, а не установленному CLI.
+Официальные источники повторно проверены 2026-12-03: [Harness Engineering](https://openai.com/index/harness-engineering/) рекомендует краткую карту и версионируемые знания; [AGENTS.md](https://developers.openai.com/codex/guides/agents-md) подтверждает обнаружение инструкций; [Build skills](https://learn.chatgpt.com/docs/build-skills) подтверждает поиск .agents/skills от рабочего каталога до корня репозитория, явное и неявное использование; [Agent Skills Specification](https://agentskills.io/specification) определяет SKILL.md и опциональные ресурсы. Конкретная структура docs/harness/ — наше предложение, не требование OpenAI. На этапе Skeleton нативное обнаружение сверили с документацией. Проверка в CLI проведена в первой итерации Engineering Skills.
 
 Принятая карта артефактов переносит содержательную часть прежнего Roadmap из engineering.md. Действующие принципы вертикальных срезов и проверок остаются в [engineering.md](engineering.md). [Draft PR #3](https://github.com/lehater/rss/pull/3) по Stakeholder Needs остаётся отдельной продуктовой работой.
 

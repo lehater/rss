@@ -1,6 +1,6 @@
 # Engineering Skills — первая итерация
 
-**Статус — PROPOSED.** Исследование и предложение по [Issue #10](https://github.com/lehater/rss/issues/10).
+**Статус — ACCEPTED.** Координатор принял первую итерацию Engineering Skills по [Issue #10](https://github.com/lehater/rss/issues/10) и [PR #18](https://github.com/lehater/rss/pull/18).
 
 Ближайшая работа — уточнить и согласовать [Stakeholder Needs из PR #3](https://github.com/lehater/rss/pull/3), затем определить границу первого вертикального среза. [Skeleton](../harness-design.md#минимальный-физический-skeleton-v01) определяет размещение, [Roadmap](roadmap.md#business--product-analysis) — зависимости, [Stakeholder Needs](contracts/stakeholder-needs.md) и [Solution Scope](contracts/solution-scope.md) — критерии результата.
 
