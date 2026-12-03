@@ -1,16 +1,77 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
 import sqlite3
+from typing import Literal
 
 from fastapi import APIRouter, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import TypeAdapter
 from starlette.exceptions import HTTPException
 
 from . import models as m
 from . import records as r
+from . import catalog_i2 as c
+from . import identity
+from . import identity_models as i
+from . import observation_resolutions as o
+from . import offer_relations as f
+from . import search
 from .evaluation import evaluate
 from .storage import advance_revision, connection, revision, schema_version, transaction, verify_schema
+
+
+class ExternalItemInput(m.ExternalItemSpec):
+    identity_report: i.ExternalIdentityReport | None = None
+
+
+class OfferInput(m.OfferSpec):
+    identity_report: i.ExternalIdentityReport | None = None
+
+
+class CandidateInput(m.Model):
+    position_id: m.ID
+    offer_id: m.ID
+    scope: i.DecisionScope
+    evidence: m.Evidence
+
+
+class CandidateWrite(m.Model):
+    candidate_id: m.ID
+
+
+class CandidateRead(CandidateInput, CandidateWrite):
+    pass
+
+
+candidate_scope_type = TypeAdapter(i.DecisionScope)
+
+
+def register_candidate(db, body: CandidateInput) -> CandidateWrite:
+    r.require_row(db, "assortment_position", body.position_id)
+    if c.position_state(db, body.position_id)[0] == "retired":
+        raise r.CommandError(409, "position_retired", "The position is retired.", position_id=body.position_id)
+    subject = i.Subject(kind="offer", id=body.offer_id)
+    identity.require_subject(db, subject)
+    identity.verify_scope(db, subject, body.scope)
+    candidate_id = r.new_id()
+    db.execute(
+        "INSERT INTO candidate_link VALUES (?, ?, ?, ?, ?)",
+        (candidate_id, body.position_id, body.offer_id, body.scope.model_dump_json(), r.encode_evidence(body.evidence)),
+    )
+    return CandidateWrite(candidate_id=candidate_id)
+
+
+def with_identity_report(db, row, kind, subject_id, report):
+    if report is None:
+        return row
+    saved = identity.register_external_identity(db, i.Subject(kind=kind, id=subject_id), report)
+    outcome = saved.outcome
+    if outcome == "new" and row.outcome != "new":
+        outcome = "updated"
+    return row.model_copy(update={
+        "outcome": outcome, "identity_report_id": saved.report_id, "issues": saved.issues,
+    })
 
 
 def error_response(status_code: int, code: str, message: str) -> JSONResponse:
@@ -27,7 +88,7 @@ def create_app(db_path: Path) -> FastAPI:
 
     app = FastAPI(
         title="RSS",
-        version="0.1.0-i1",
+        version="0.1.0-i2",
         docs_url=None,
         redoc_url=None,
         redirect_slashes=False,
@@ -96,8 +157,13 @@ def create_app(db_path: Path) -> FastAPI:
         "/external/items", status_code=201, response_model=m.Response[m.ItemWrite],
         responses={200: {"model": m.Response[m.ItemWrite]}},
     )
-    def post_item(body: m.ExternalItemSpec, response: Response):
-        return write(r.register_item, body, response)
+    def post_item(body: ExternalItemInput, response: Response):
+        def register(db, payload):
+            report = payload.identity_report
+            row = r.register_item(db, payload, has_identity_report=report is not None)
+            return with_identity_report(db, row, "item", row.external_item_id, report)
+
+        return write(register, body, response)
 
     @router.get("/external/items", response_model=m.Response[list[m.ItemRead]])
     def get_items(id: m.ID | None = Query(None), source: m.Text | None = Query(None)):
@@ -110,8 +176,14 @@ def create_app(db_path: Path) -> FastAPI:
         "/external/offers", status_code=201, response_model=m.Response[m.OfferWrite],
         responses={200: {"model": m.Response[m.OfferWrite]}},
     )
-    def post_offer(body: m.OfferSpec, response: Response):
-        return write(r.register_offer, body, response)
+    def post_offer(body: OfferInput, response: Response):
+        def register(db, payload):
+            report = payload.identity_report
+            row = r.register_offer(db, payload, has_identity_report=report is not None)
+            row = with_identity_report(db, row, "offer", row.offer_id, report)
+            return row.model_copy(update={"possible_duplicate_offer_ids": f.possible_offer_duplicates(db, row.offer_id)})
+
+        return write(register, body, response)
 
     @router.get("/external/offers", response_model=m.Response[list[m.OfferRead]])
     def get_offers(
@@ -121,7 +193,7 @@ def create_app(db_path: Path) -> FastAPI:
     ):
         query = "SELECT offer.*, external_item.source FROM offer JOIN external_item ON offer.external_item_id = external_item.id"
         return read(lambda db: [
-            r.offer_read(row)
+            r.offer_read(row).model_copy(update={"possible_duplicate_offer_ids": f.possible_offer_duplicates(db, row["id"])})
             for row in r.select_rows(db, query, **{"offer.id": id, "external_item_id": item_id, "source": source})
         ], offer=id, external_item=item_id)
 
@@ -131,6 +203,10 @@ def create_app(db_path: Path) -> FastAPI:
     )
     def post_observation(body: m.ObservationInput, response: Response):
         return write(r.register_observation, body, response)
+
+    @router.post("/corrections/observations", status_code=201, response_model=m.Response[o.CorrectionWrite])
+    def post_observation_correction(body: o.CorrectionInput, response: Response):
+        return write(o.correct_observation, body, response)
 
     @router.get("/observations", response_model=m.Response[list[m.EventRead]])
     def get_observations(
@@ -157,6 +233,19 @@ def create_app(db_path: Path) -> FastAPI:
     def post_admission(body: m.AdmissionInput, response: Response):
         return write(r.admit, body, response)
 
+    @router.post("/catalog/candidates", response_model=m.Response[c.CatalogCandidatesRead])
+    def post_catalog_candidates(body: c.CatalogCandidatesInput):
+        return read(lambda db: c.catalog_candidates(db, body))
+
+    @router.post("/corrections/catalog", status_code=201, response_model=m.Response[c.IdentifierCorrectionWrite])
+    def post_catalog_correction(body: c.IdentifierCorrectionInput, response: Response):
+        return write(c.correct_identifier, body, response)
+
+    @router.post("/catalog/trade-items/{ti_id}/retirement", status_code=201,
+                 response_model=m.Response[c.TradeItemRetirementWrite])
+    def post_trade_item_retirement(ti_id: m.ID, body: c.TradeItemRetirementInput, response: Response):
+        return write(lambda db, payload: c.retire_trade_item(db, ti_id, payload), body, response)
+
     @router.get("/catalog", response_model=m.Response[m.CatalogRead])
     def get_catalog(id: m.ID | None = Query(None)):
         def catalog(db):
@@ -178,31 +267,97 @@ def create_app(db_path: Path) -> FastAPI:
 
         return read(catalog)
 
-    @router.post("/assortment/decisions", status_code=201, response_model=m.Response[m.AssortmentWrite])
-    def post_position(body: m.AssortmentInput, response: Response):
-        return write(r.include_position, body, response)
+    @router.post("/assortment/decisions", status_code=201,
+                 response_model=m.Response[m.AssortmentWrite | c.PositionChangeWrite])
+    def post_position(body: m.AssortmentInput | c.AssortmentChangeInput, response: Response):
+        operation = r.include_position if isinstance(body, m.AssortmentInput) else c.change_position
+        return write(operation, body, response)
 
     @router.get("/assortment", response_model=m.Response[list[m.PositionRead]])
-    def get_assortment(id: m.ID | None = Query(None)):
-        return read(lambda db: [
-            r.position_read(row)
-            for row in r.select_rows(db, "SELECT * FROM assortment_position", id=id)
-        ], assortment_position=id)
+    def get_assortment(id: m.ID | None = Query(None), state: Literal["active", "retired"] | None = Query(None)):
+        def assortment(db):
+            positions = [
+                r.position_read(db, row)
+                for row in r.select_rows(db, "SELECT * FROM assortment_position", id=id)
+            ]
+            return [position for position in positions if state is None or position.state == state]
 
-    @router.post("/identity/decisions", status_code=201, response_model=m.Response[m.IdentityWrite])
-    def post_decision(body: m.IdentityInput, response: Response):
-        return write(r.confirm_identity, body, response)
+        return read(assortment, assortment_position=id)
 
-    @router.get("/identity/decisions", response_model=m.Response[list[m.IdentityRead]])
+    @router.post("/identity/decisions", status_code=201, response_model=m.Response[i.IdentityWrite])
+    def post_decision(body: i.IdentityInput, response: Response):
+        return write(identity.confirm_identity, body, response)
+
+    @router.get("/identity/decisions", response_model=m.Response[list[i.IdentityRead]])
     def get_decisions(
         id: m.ID | None = Query(None),
         ti_id: m.ID | None = Query(None),
         subject_id: m.ID | None = Query(None),
+        subject_kind: Literal["item", "offer"] = Query("offer"),
+    ):
+        def read_decisions(db):
+            subject = i.Subject(kind=subject_kind, id=subject_id) if subject_id is not None else None
+            if subject is not None:
+                identity.require_subject(db, subject)
+            if id is not None and not identity.list_identity_decisions(db, decision_id=id):
+                raise r.CommandError(404, "record_not_found", "The requested record does not exist.")
+            return identity.list_identity_decisions(db, subject=subject, ti_id=ti_id, decision_id=id)
+
+        return read(read_decisions, trade_item=ti_id)
+
+    @router.post("/identity/candidates", status_code=201, response_model=m.Response[CandidateWrite])
+    def post_candidate(body: CandidateInput, response: Response):
+        return write(register_candidate, body, response)
+
+    @router.get("/identity/candidates", response_model=m.Response[list[CandidateRead]])
+    def get_candidates(
+        id: m.ID | None = Query(None), position_id: m.ID | None = Query(None), offer_id: m.ID | None = Query(None),
     ):
         return read(lambda db: [
-            r.identity_read(db, row)
-            for row in r.select_rows(db, "SELECT * FROM identity_decision", id=id, ti_id=ti_id, offer_id=subject_id)
-        ], identity_decision=id, trade_item=ti_id, offer=subject_id)
+            CandidateRead(candidate_id=row["id"], position_id=row["position_id"], offer_id=row["offer_id"],
+                          scope=candidate_scope_type.validate_json(row["scope"]),
+                          evidence=r.decode_evidence(row["evidence"]))
+            for row in r.select_rows(db, "SELECT * FROM candidate_link", id=id, position_id=position_id, offer_id=offer_id)
+        ], candidate_link=id, assortment_position=position_id, offer=offer_id)
+
+    @router.post("/external/identity-reports", status_code=201, response_model=m.Response[i.ExternalIdentityWrite])
+    def post_external_identity(body: i.ExternalIdentityInput, response: Response):
+        return write(lambda db, payload: identity.register_external_identity(db, payload.subject, payload.report),
+                     body, response)
+
+    @router.get("/external/identity-reports", response_model=m.Response[i.ExternalIdentityRead])
+    def get_external_identity(
+        id: m.ID | None = Query(None), subject_id: m.ID | None = Query(None),
+        subject_kind: Literal["item", "offer"] = Query("offer"),
+    ):
+        def read_external(db):
+            subject = i.Subject(kind=subject_kind, id=subject_id) if subject_id is not None else None
+            if subject is not None:
+                identity.require_subject(db, subject)
+            return identity.list_external_identity(db, subject=subject, report_id=id)
+
+        return read(read_external, external_identity_report=id)
+
+    @router.post("/corrections/external-identity", status_code=201,
+                 response_model=m.Response[i.ExternalIdentityCorrectionWrite])
+    def post_external_identity_correction(body: i.ExternalIdentityCorrectionInput, response: Response):
+        return write(identity.correct_external_identity, body, response)
+
+    @router.post("/offer-relations", status_code=201, response_model=m.Response[f.OfferRelationWrite])
+    def post_offer_relation(body: f.OfferRelationInput, response: Response):
+        return write(f.add_offer_relation, body, response)
+
+    @router.get("/offer-relations", response_model=m.Response[list[f.OfferRelationRead]])
+    def get_offer_relations(offer_id: m.ID | None = Query(None)):
+        return read(lambda db: f.list_offer_relations(db, offer_id), offer=offer_id)
+
+    @router.post("/search-evidence", status_code=201, response_model=m.Response[search.SearchWrite])
+    def post_search_evidence(body: search.SearchInput, response: Response):
+        return write(search.record_search, body, response)
+
+    @router.get("/search-evidence", response_model=m.Response[list[search.SearchRead]])
+    def get_search_evidence(position_id: m.ID | None = Query(None), source: m.Text | None = Query(None)):
+        return read(lambda db: search.read_search(db, position_id, source), assortment_position=position_id)
 
     @router.post("/price-evaluations", response_model=m.Response[m.Evaluation])
     def post_evaluation(body: m.ComparisonRequest):

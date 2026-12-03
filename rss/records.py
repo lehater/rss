@@ -65,14 +65,14 @@ def item_read(row: Row) -> m.ItemRead:
     )
 
 
-def register_item(db: Connection, body: m.ExternalItemSpec) -> m.ItemWrite:
+def register_item(db: Connection, body: m.ExternalItemSpec, *, has_identity_report: bool = False) -> m.ItemWrite:
     existing = db.execute(
         "SELECT * FROM external_item WHERE source = ? AND key_scope = ? AND external_key = ?",
         (body.source, body.key_scope, body.external_key),
     ).fetchone()
     if existing is not None:
-        if item_read(existing).identity_evidence != body.identity_evidence:
-            raise CommandError(409, "identity_change_unsupported", "I1 cannot add a new item identity statement.")
+        if not has_identity_report and item_read(existing).identity_evidence != body.identity_evidence:
+            raise CommandError(409, "identity_report_required", "Supply the new evidence in an identity report.")
         return m.ItemWrite(external_item_id=existing["id"], outcome="repeated")
     item_id = new_id()
     db.execute(
@@ -93,7 +93,7 @@ def offer_read(row: Row) -> m.OfferRead:
     )
 
 
-def register_offer(db: Connection, body: m.OfferSpec) -> m.OfferWrite:
+def register_offer(db: Connection, body: m.OfferSpec, *, has_identity_report: bool = False) -> m.OfferWrite:
     require_row(db, "external_item", body.external_item_id)
     existing = db.execute(
         "SELECT * FROM offer WHERE external_item_id = ? AND seller_scope = ?"
@@ -101,8 +101,8 @@ def register_offer(db: Connection, body: m.OfferSpec) -> m.OfferWrite:
         (body.external_item_id, body.seller_scope, body.offer_key_scope, body.external_offer_key),
     ).fetchone()
     if existing is not None:
-        if offer_read(existing).variant_evidence != body.variant_evidence:
-            raise CommandError(409, "identity_change_unsupported", "I1 cannot add a new offer identity statement.")
+        if not has_identity_report and offer_read(existing).variant_evidence != body.variant_evidence:
+            raise CommandError(409, "identity_report_required", "Supply the new evidence in an identity report.")
         return m.OfferWrite(offer_id=existing["id"], outcome="repeated")
     offer_id = new_id()
     db.execute(
@@ -130,6 +130,8 @@ def report_read(row: Row) -> m.ReportRead:
 
 
 def event_read(db: Connection, row: Row) -> m.EventRead:
+    from .observation_resolutions import read_resolutions
+
     return m.EventRead(
         event_id=row["id"],
         subject=event_subject(row),
@@ -138,14 +140,21 @@ def event_read(db: Connection, row: Row) -> m.EventRead:
             report_read(report)
             for report in select_rows(db, "SELECT * FROM observation_report", event_id=row["id"])
         ],
+        resolutions=read_resolutions(db, row["id"]),
     )
 
 
 def register_observation(db: Connection, body: m.ObservationInput) -> m.ObservationWrite:
+    from .catalog_i2 import position_state
+    from .identity import observation_identity_issues
+    from .observation_resolutions import effective_reports, reports_agree
+
     offer_id = body.subject.id if body.subject.kind == "offer" else None
     position_id = body.subject.id if body.subject.kind == "position" else None
     subject_table = "offer" if offer_id is not None else "assortment_position"
     require_row(db, subject_table, body.subject.id)
+    if position_id is not None and position_state(db, position_id)[0] == "retired":
+        raise CommandError(409, "position_retired", "The position is retired.", position_id=position_id)
     if body.event_id is not None:
         event = require_row(db, "observation_event", body.event_id)
         if event_subject(event) != body.subject:
@@ -164,21 +173,24 @@ def register_observation(db: Connection, body: m.ObservationInput) -> m.Observat
             "INSERT INTO observation_event VALUES (?, ?, ?, ?)",
             (event_id, offer_id, position_id, body.event_key),
         )
-        previous_reports = []
+        prior = None
     else:
         event_id = event["id"]
-        previous_reports = select_rows(db, "SELECT * FROM observation_report", event_id=event_id)
-        for previous in previous_reports:
-            if m.ObservationReport.model_validate_json(previous["payload"]) == body.report:
-                return m.ObservationWrite(event_id=event_id, report_id=previous["id"], outcome="repeated")
+        prior = event_read(db, event)
+        for previous in prior.reports:
+            if previous.report == body.report:
+                return m.ObservationWrite(event_id=event_id, report_id=previous.report_id, outcome="repeated")
 
     report_id = new_id()
     db.execute("INSERT INTO observation_report VALUES (?, ?, ?, ?)", (report_id, event_id, now(), payload))
-    if previous_reports:
-        return m.ObservationWrite(
-            event_id=event_id, report_id=report_id, outcome="conflict", issues=["event_conflict"],
-        )
-    return m.ObservationWrite(event_id=event_id, report_id=report_id, outcome="new")
+    issues = observation_identity_issues(db, event_id, body.report) if offer_id is not None else []
+    if prior is not None:
+        effective = effective_reports(db, prior)
+        if not effective or not all(reports_agree(report.report, body.report) for report in effective):
+            issues.insert(0, "event_conflict")
+    if issues:
+        return m.ObservationWrite(event_id=event_id, report_id=report_id, outcome="conflict", issues=issues)
+    return m.ObservationWrite(event_id=event_id, report_id=report_id, outcome="updated" if prior else "new")
 
 
 def product_read(row: Row) -> m.ProductRead:
@@ -194,6 +206,8 @@ def product_read(row: Row) -> m.ProductRead:
 
 
 def trade_item_read(db: Connection, row: Row) -> m.TradeItemRead:
+    from .catalog_i2 import current_identifiers, trade_item_status
+
     form = m.TradeItemSpec.model_validate_json(row["verified_form"])
     change = db.execute("SELECT * FROM catalog_change WHERE ti_id = ?", (row["id"],)).fetchone()
     admission = m.CatalogAdmission(
@@ -202,17 +216,21 @@ def trade_item_read(db: Connection, row: Row) -> m.TradeItemRead:
         recorded_at=change["recorded_at"],
     )
     return m.TradeItemRead(
-        ti_id=row["id"], product_id=row["product_id"], status="active", admission=admission, **form.model_dump(),
+        ti_id=row["id"], product_id=row["product_id"], status=trade_item_status(db, row["id"]),
+        admission=admission, **form.model_dump(exclude={"identifiers"}),
+        identifiers=current_identifiers(db, row["id"]),
     )
 
 
 def admit(db: Connection, body: m.AdmissionInput) -> m.AdmissionWrite:
+    from .catalog_i2 import require_active_trade_item
+
     expect_revision(db, body.expected_revision)
     match body.choice:
         case "existing_ti":
             if body.ti_id is None or any((body.product_id, body.product, body.trade_item)):
                 raise CommandError(422, "invalid_admission", "Provide only the trade item ID for this choice.")
-            ti = require_row(db, "trade_item", body.ti_id)
+            ti = require_active_trade_item(db, body.ti_id)
             return m.AdmissionWrite(product_id=ti["product_id"], ti_id=ti["id"], outcome="repeated")
         case "new_product_and_ti":
             if body.product is None or body.trade_item is None or any((body.ti_id, body.product_id)):
@@ -262,11 +280,11 @@ def add_product(db: Connection, spec: m.ProductSpec) -> str:
 
 
 def add_trade_item(db: Connection, product_id: str, spec: m.TradeItemSpec) -> str:
+    from .catalog_i2 import add_identifiers, validate_identifiers
+
     quantity = m.value_of(spec.content_quantity)
     unit = m.value_of(spec.unit)
     package = m.value_of(spec.package_form)
-    if spec.identifiers:
-        raise CommandError(409, "identifiers_unsupported", "I1 records verified forms without master identifiers.")
     if (
         quantity is None
         or unit != "шт."
@@ -284,31 +302,39 @@ def add_trade_item(db: Connection, product_id: str, spec: m.TradeItemSpec) -> st
     ).fetchone()
     if existing is not None:
         raise CommandError(409, "existing_trade_item", "The verified form already exists.", ti_id=existing["id"])
+    identifiers = validate_identifiers(db, spec.identifiers)
     ti_id = new_id()
     db.execute(
         "INSERT INTO trade_item VALUES (?, ?, ?, ?, ?, ?)",
         (ti_id, product_id, spec.model_dump_json(exclude_unset=True), canonical_quantity, unit, package),
     )
+    add_identifiers(db, ti_id, identifiers)
     return ti_id
 
 
-def position_read(row: Row) -> m.PositionRead:
+def position_read(db: Connection, row: Row) -> m.PositionRead:
+    from .catalog_i2 import latest_position_decision
+
+    latest = latest_position_decision(db, row["id"])
+    decision = latest if latest is not None else row
     return m.PositionRead(
         position_id=row["id"],
         ti_id=row["ti_id"],
         sku=row["sku"],
-        state="active",
-        identity_state="confirmed",
-        evidence=decode_evidence(row["evidence"]),
-        reason=row["reason"],
-        actor=row["actor"],
-        decided_at=row["decided_at"],
+        state=latest["state"] if latest is not None else "active",
+        identity_state=latest["identity_state"] if latest is not None else "confirmed",
+        evidence=decode_evidence(decision["evidence"]),
+        reason=decision["reason"],
+        actor=decision["actor"],
+        decided_at=decision["decided_at"],
     )
 
 
 def include_position(db: Connection, body: m.AssortmentInput) -> m.AssortmentWrite:
+    from .catalog_i2 import require_active_trade_item
+
     expect_revision(db, body.expected_revision)
-    require_row(db, "trade_item", body.ti_id)
+    require_active_trade_item(db, body.ti_id)
     existing = db.execute(
         "SELECT id FROM assortment_position WHERE ti_id = ? OR sku = ?", (body.ti_id, body.sku),
     ).fetchone()
@@ -325,26 +351,6 @@ def include_position(db: Connection, body: m.AssortmentInput) -> m.AssortmentWri
     return m.AssortmentWrite(position_id=position_id, state="active")
 
 
-def identity_read(db: Connection, row: Row) -> m.IdentityRead:
-    events = db.execute(
-        "SELECT event_id FROM decision_event WHERE decision_id = ? ORDER BY event_id", (row["id"],),
-    ).fetchall()
-    return m.IdentityRead(
-        decision_id=row["id"],
-        subject=m.DecisionSubject(kind="offer", id=row["offer_id"]),
-        state=row["state"],
-        ti_id=row["ti_id"],
-        scope=m.DecisionScope(
-            kind="events", event_ids=[item["event_id"] for item in events],
-            evidence=decode_evidence(row["scope_evidence"]),
-        ),
-        evidence=decode_evidence(row["evidence"]),
-        reason=row["reason"],
-        actor=row["actor"],
-        decided_at=row["decided_at"],
-    )
-
-
 def form_problems(product: m.ProductRead, ti: m.TradeItemRead, report: m.ObservationReport) -> list[str]:
     problems = []
     properties = report.variant_properties
@@ -358,8 +364,6 @@ def form_problems(product: m.ProductRead, ti: m.TradeItemRead, report: m.Observa
                 problems.append("identity_conflict")
         elif observed != established:
             problems.append("identity_conflict")
-    if report.claimed_identifiers:
-        problems.append("identifiers_unsupported")
     reported_form = m.value_of(properties.package_form)
     if reported_form != m.value_of(ti.package_form):
         problems.append("trade_item_form_conflict" if reported_form else "identity_unconfirmed")
@@ -371,45 +375,3 @@ def form_problems(product: m.ProductRead, ti: m.TradeItemRead, report: m.Observa
     ):
         problems.append("trade_item_form_conflict")
     return list(dict.fromkeys(problems))
-
-
-def confirm_identity(db: Connection, body: m.IdentityInput) -> m.IdentityWrite:
-    expect_revision(db, body.expected_revision)
-    require_row(db, "offer", body.subject.id)
-    ti = trade_item_read(db, require_row(db, "trade_item", body.ti_id))
-    product = product_read(require_row(db, "product", ti.product_id))
-    if len(body.scope.event_ids) != 1:
-        raise CommandError(409, "scope_unsupported", "I1 confirms one explicit event per decision.")
-    event_id = body.scope.event_ids[0]
-    event = require_row(db, "observation_event", event_id)
-    if event["offer_id"] != body.subject.id:
-        raise CommandError(409, "event_subject_mismatch", "The event does not belong to this offer.")
-    existing = db.execute("SELECT decision_id FROM decision_event WHERE event_id = ?", (event_id,)).fetchone()
-    if existing is not None:
-        raise CommandError(
-            409, "event_already_confirmed", "The event already has a confirmed decision.",
-            decision_id=existing["decision_id"],
-        )
-    reports = event_read(db, event).reports
-    if len(reports) != 1:
-        raise CommandError(409, "confirmation_unresolved", "The event requires one unambiguous report.", event_id=event_id)
-    problems = form_problems(product, ti, reports[0].report)
-    q = m.value_of(reports[0].report.price_facts.q)
-    if q is not None and Fraction(q) != Fraction(m.value_of(ti.content_quantity)):
-        problems.append("trade_item_form_conflict")
-    if problems:
-        raise CommandError(
-            409, "confirmation_unresolved", "The report does not establish the proposed form and product.",
-            event_id=event_id, issues=list(dict.fromkeys(problems)),
-        )
-
-    decision_id = new_id()
-    db.execute(
-        "INSERT INTO identity_decision VALUES (?, ?, ?, ?, ?, ?, 'S2', ?, ?)",
-        (
-            decision_id, body.subject.id, body.ti_id, body.state, encode_evidence(body.scope.evidence),
-            encode_evidence(body.evidence), body.reason, now(),
-        ),
-    )
-    db.execute("INSERT INTO decision_event VALUES (?, ?)", (decision_id, event_id))
-    return m.IdentityWrite(decision_id=decision_id)

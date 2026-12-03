@@ -230,28 +230,6 @@ class AssortmentInput(Model):
     reason: Text
 
 
-class DecisionSubject(Model):
-    kind: Literal["offer"]
-    id: ID
-
-
-class DecisionScope(Model):
-    kind: Literal["events"]
-    event_ids: Annotated[list[ID], Field(min_length=1, max_length=64)]
-    evidence: Evidence
-
-
-class IdentityInput(Model):
-    expected_revision: Revision
-    subject: DecisionSubject
-    state: Literal["confirmed"]
-    ti_id: ID
-    scope: DecisionScope
-    evidence: Evidence
-    reason: Text
-    replaces: list[object] = Field(default_factory=list, max_length=0)
-
-
 class Unbounded(Model):
     state: Literal["unbounded"]
     evidence: Evidence
@@ -266,8 +244,7 @@ class EligibilityEvidence(Model):
     evidence: Evidence
 
 
-class PositionContext(Model):
-    position_id: ID
+class SearchContext(Model):
     common_unit: Value[Text] = Field(default_factory=Unspecified)
     quantity_min: Value[DecimalText] = Field(default_factory=Unspecified)
     quantity_max: Value[DecimalText] = Field(default_factory=Unspecified)
@@ -275,6 +252,10 @@ class PositionContext(Model):
     price_mode: Value[Literal["ordinary", "conditional"]] = Field(default_factory=Unspecified)
     scope: AcquisitionScope
     discount_eligibility: list[EligibilityEvidence] = Field(default_factory=list, max_length=64)
+
+
+class PositionContext(SearchContext):
+    position_id: ID
 
 
 Aggregate = Literal["min", "max", "mean", "median"]
@@ -311,22 +292,28 @@ class ItemRead(ExternalItemSpec):
 
 class ItemWrite(Model):
     external_item_id: ID
-    outcome: Literal["new", "repeated"]
+    outcome: Literal["new", "repeated", "updated", "conflict"]
+    identity_report_id: ID | None = None
+    issues: list[str] = Field(default_factory=list)
 
 
 class OfferRead(OfferSpec):
     offer_id: ID
+    possible_duplicate_offer_ids: list[ID] = Field(default_factory=list)
 
 
 class OfferWrite(Model):
     offer_id: ID
-    outcome: Literal["new", "repeated"]
+    outcome: Literal["new", "repeated", "updated", "conflict"]
+    identity_report_id: ID | None = None
+    issues: list[str] = Field(default_factory=list)
+    possible_duplicate_offer_ids: list[ID] = Field(default_factory=list)
 
 
 class ObservationWrite(Model):
     event_id: ID
     report_id: ID
-    outcome: Literal["new", "repeated", "conflict"]
+    outcome: Literal["new", "repeated", "updated", "conflict"]
     issues: list[str] = Field(default_factory=list)
 
 
@@ -336,11 +323,24 @@ class ReportRead(Model):
     report: ObservationReport
 
 
+class ObservationResolutionRead(Model):
+    resolution_id: ID
+    event_id: ID
+    selected_report_id: ID | None
+    covered_report_ids: list[ID]
+    evidence: Evidence
+    reason: Text
+    actor: Literal["S2"]
+    decided_at: Timestamp
+    replaces_id: ID | None
+
+
 class EventRead(Model):
     event_id: ID
     subject: ObservationSubject
     event_key: ID | None
     reports: list[ReportRead]
+    resolutions: list[ObservationResolutionRead] = Field(default_factory=list)
 
 
 class AdmissionWrite(Model):
@@ -368,7 +368,7 @@ class CatalogAdmission(Model):
 class TradeItemRead(TradeItemSpec):
     ti_id: ID
     product_id: ID
-    status: Literal["active"]
+    status: Literal["active", "retired"]
     admission: CatalogAdmission
 
 
@@ -381,8 +381,8 @@ class PositionRead(Model):
     position_id: ID
     ti_id: ID
     sku: ID | None
-    state: Literal["active"]
-    identity_state: Literal["confirmed"]
+    state: Literal["active", "retired"]
+    identity_state: Literal["confirmed", "disputed"]
     evidence: Evidence
     reason: Text
     actor: Literal["S2"]
@@ -392,23 +392,6 @@ class PositionRead(Model):
 class AssortmentWrite(Model):
     position_id: ID
     state: Literal["active"]
-
-
-class IdentityRead(Model):
-    decision_id: ID
-    subject: DecisionSubject
-    state: Literal["confirmed"]
-    ti_id: ID
-    scope: DecisionScope
-    evidence: Evidence
-    reason: Text
-    replaces: list[object] = Field(default_factory=list, max_length=0)
-    actor: Literal["S2"]
-    decided_at: Timestamp
-
-
-class IdentityWrite(Model):
-    decision_id: ID
 
 
 class Health(Model):
@@ -440,10 +423,16 @@ class AcquisitionBasis(Model):
 
 class CostBasis(Model):
     offer_id: ID | None = None
+    offer_ids: list[ID] = Field(default_factory=list)
+    offer_relation_ids: list[ID] = Field(default_factory=list)
     event_id: ID | None = None
     related_event_ids: list[ID] = Field(default_factory=list)
     report_ids: list[ID] = Field(default_factory=list)
     identity_decision_ids: list[ID] = Field(default_factory=list)
+    observation_resolution_ids: list[ID] = Field(default_factory=list)
+    external_identity_report_ids: list[ID] = Field(default_factory=list)
+    external_identity_resolution_ids: list[ID] = Field(default_factory=list)
+    variant_change_ids: list[ID] = Field(default_factory=list)
     catalog_change_ids: list[ID] = Field(default_factory=list)
     ti_id: ID | None = None
     product_id: ID | None = None

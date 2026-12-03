@@ -16,14 +16,14 @@ from tests.scenario_i1 import admission, assert_empty_master, evaluate, request,
 
 
 @contextmanager
-def serve(data_dir):
+def serve(data_dir, *, checkout=None):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     command = [sys.executable, "-m", "rss", "serve", "--data-dir", str(data_dir),
                "--port", str(port)]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          text=True) as process:
+                          text=True, cwd=checkout) as process:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False,
                           timeout=2) as client:
             try:

@@ -3,8 +3,15 @@ from datetime import datetime, timezone
 from functools import cache
 from pathlib import Path
 import sqlite3
+from tempfile import NamedTemporaryFile
 
-SCHEMA_VERSION = 1
+MIGRATIONS = (
+    "001_initial.sql",
+    "002_identity.sql",
+    "003_catalog_relations.sql",
+    "004_observations.sql",
+)
+SCHEMA_VERSION = len(MIGRATIONS)
 DATABASE_NAME = "rss.sqlite3"
 
 
@@ -81,8 +88,8 @@ def advance_revision(db: sqlite3.Connection) -> int:
 
 
 @cache
-def initial_migration_statements() -> tuple[str, ...]:
-    migration = Path(__file__).with_name("migrations") / "001_initial.sql"
+def migration_statements(version: int) -> tuple[str, ...]:
+    migration = Path(__file__).with_name("migrations") / MIGRATIONS[version - 1]
     statements = []
     statement = ""
     for line in migration.read_text(encoding="utf-8").splitlines(keepends=True):
@@ -95,30 +102,56 @@ def initial_migration_statements() -> tuple[str, ...]:
     return tuple(statements)
 
 
+def backup_before_upgrade(db_path: Path, version: int) -> None:
+    with NamedTemporaryFile(
+        dir=db_path.parent, prefix=f"{db_path.name}.v{version}-", suffix=".backup", delete=False,
+    ) as file:
+        target_path = Path(file.name)
+    try:
+        with connection(db_path) as source, connection(target_path) as target:
+            source.backup(target)
+    except BaseException:
+        target_path.unlink(missing_ok=True)
+        raise
+
+
 def migrate(db_path: Path) -> None:
-    with connection(db_path, initialize=True) as db, transaction(db, write=True):
-        version = schema_version(db)
-        if version == 0:
-            if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
-                raise StorageConfigurationError("The unversioned database already contains objects.")
-            for statement in initial_migration_statements():
-                db.execute(statement)
-            db.execute("PRAGMA user_version = 1")
-        verify_schema(db)
+    with connection(db_path, initialize=True) as db:
+        upgrade_backup_done = schema_version(db) == 0
+        while True:
+            with transaction(db, write=True):
+                version = schema_version(db)
+                if version > SCHEMA_VERSION:
+                    raise StorageConfigurationError("Unsupported database schema version.")
+                if version:
+                    verify_schema(db, version)
+                elif db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
+                    raise StorageConfigurationError("The unversioned database already contains objects.")
+                if version == SCHEMA_VERSION:
+                    break
+                if version and not upgrade_backup_done:
+                    backup_before_upgrade(db_path, version)
+                    upgrade_backup_done = True
+                next_version = version + 1
+                for statement in migration_statements(next_version):
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version = {next_version}")
+                verify_schema(db, next_version)
     with connection(db_path) as db:
         if db.execute("PRAGMA journal_mode = WAL").fetchone()[0] != "wal":
             raise StorageConfigurationError("SQLite WAL mode is unavailable.")
 
 
-def verify_schema(db: sqlite3.Connection) -> None:
-    if schema_version(db) != SCHEMA_VERSION:
+def verify_schema(db: sqlite3.Connection, version: int = SCHEMA_VERSION) -> None:
+    if schema_version(db) != version:
         raise StorageConfigurationError("Unsupported database schema version. Run the migration first.")
     # SQLite stores the canonical CREATE statements without the terminal semicolon.
     # Compare against the migration itself so that required columns and constraints
     # have a single source of truth.
     expected = {
         statement.removesuffix(";")
-        for statement in initial_migration_statements()
+        for applied in range(1, version + 1)
+        for statement in migration_statements(applied)
         if statement.startswith("CREATE ")
     }
     actual = {row["sql"] for row in db.execute("SELECT sql FROM sqlite_schema")}

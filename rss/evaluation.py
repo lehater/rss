@@ -3,13 +3,18 @@ from fractions import Fraction
 from sqlite3 import Connection
 
 from . import models as m
-from .records import event_read, form_problems, product_read, require_row, select_rows, trade_item_read
+from .catalog_i2 import position_state, trade_item_status
+from .identity import identity_issues, resolve_identity, scope_membership, scope_type
+from .observation_resolutions import effective_reports, resolution_refs
+from .offer_relations import OfferGroup, offer_groups
+from .records import CommandError, event_read, product_read, require_row, select_rows, trade_item_read
+from .search import applicable_evidence
+from .selection import DIMENSIONS, Selection, fact_ids, scope_problem, select_latest
 from .storage import now
 
 
 MESSAGES = {
-    "additional_events_unsupported": "I1 cannot select among multiple events for this subject.",
-    "additional_offers_unsupported": "I1 cannot assess multiple offers in the selected sources.",
+    "aggregate_unsupported": "This aggregation rule is unavailable for multiple independent offers in I2.",
     "age_limit_unknown": "A nonnegative maximum age is required.",
     "aggregate_unknown": "The aggregation rule is unknown.",
     "availability_unknown": "Availability lacks verified evidence.",
@@ -19,33 +24,37 @@ MESSAGES = {
     "currency_unknown": "The observation needs a known currency.",
     "delivery_unknown": "Mandatory delivery for the whole purchase lacks usable evidence.",
     "different_context": "The recorded acquisition scope differs from the request.",
-    "event_conflict": "Multiple reports for this event require review.",
+    "event_conflict": "Conflicting reports could change the selected observation.",
     "future_observation": "The observation occurs after the evaluation moment.",
-    "identifiers_unsupported": "I1 cannot evaluate claims about trade item identifiers.",
+    "identifier_assignment_conflict": "The reported identifier conflicts with established identity evidence.",
+    "identifier_scheme_unsupported": "The identifier scheme is unsupported.",
     "identity_conflict": "The observed product differs from the confirmed product.",
     "identity_unconfirmed": "The event lacks applicable confirmation for the requested product and form.",
-    "incompatible_unit": "I1 requires matching quantities measured in pieces.",
+    "incompatible_unit": "The supported comparison requires matching quantities measured in pieces.",
+    "invalid_gtin": "The reported GTIN does not have the required format or check digit.",
     "no_collected_evidence": "There are no recorded price facts for this offer in the assessment.",
+    "not_found_in_reported_scope": "A recorded search found no offer within its reported scope.",
     "no_eligible_offers": "There is no usable external offer for this assessment.",
     "non_retail": "The observation describes a non-retail acquisition.",
     "observation_time_unknown": "The observation time is unknown.",
+    "offer_relation_conflict": "The recorded relations leave the offer group disputed.",
     "own_identity_unresolved": "The recorded evidence leaves the own position identity unresolved.",
     "own_price_missing": "There is no recorded price fact for this own position.",
-    "price_basis_unknown": "I1 requires evidence for a price covering the whole acquisition.",
+    "possible_duplicate": "A possible duplicate leaves the offer's independence unresolved.",
+    "price_basis_unknown": "A verified price for the whole acquisition is required.",
     "price_missing": "The ordinary price is unknown.",
-    "price_not_interpretable": "I1 requires a positive ordinary price.",
+    "price_not_interpretable": "The ordinary price lacks a usable positive amount.",
     "quantity_conflict": "The reported total does not equal the proven item count times the number of items.",
     "quantity_invalid": "The quantities must be positive and the number of items must be a whole number.",
     "quantity_outside_context": "The acquisition quantity is outside the requested range.",
-    "quantity_unknown": "I1 requires the quantity per item, the item count and the reported total.",
+    "quantity_unknown": "The supported comparison requires the quantity per item, item count and reported total.",
     "retail_kind_unknown": "Retail purpose lacks verified evidence.",
     "stale_observation": "The observation exceeds the maximum age.",
+    "superseded_observation": "A later potentially relevant observation takes precedence.",
     "threshold_invalid_or_unknown": "Significance requires a known positive threshold.",
     "trade_item_form_conflict": "The report contradicts the verified trade item form.",
     "unavailable": "The acquisition was reported unavailable.",
 }
-
-DIMENSIONS = ("buyer_scope", "location_scope", "fulfillment_scope", "variant_scope")
 
 
 def result_number(value: Fraction) -> m.ResultNumber:
@@ -72,48 +81,12 @@ def rational(value: m.Value[m.DecimalText]) -> Fraction | None:
     return Fraction(text) if text is not None else None
 
 
-def scope_problem(actual: m.AcquisitionScope, target: m.AcquisitionScope) -> str | None:
-    if not actual.evidence or not target.evidence:
-        return "context_unknown"
-    unknown = False
-    for name in DIMENSIONS:
-        recorded = getattr(actual, name)
-        requested = getattr(target, name)
-        if recorded.state == requested.state == "not_applicable":
-            continue
-        actual_value = m.value_of(recorded)
-        requested_value = m.value_of(requested)
-        if isinstance(actual_value, m.ScopeExact) and isinstance(requested_value, m.ScopeExact):
-            if actual_value.key != requested_value.key:
-                return "different_context"
-        elif not (isinstance(actual_value, m.ScopeAny) and requested_value is not None):
-            unknown = True
-    return "context_unknown" if unknown else None
-
-
 def cost_inputs(
     context: m.PositionContext,
     report: m.ObservationReport,
     ti: m.TradeItemRead,
-    evaluation_at: datetime,
-    age_limit: int | None,
 ) -> tuple[m.AcquisitionBasis | None, Fraction | None, str | None]:
-    moment = m.value_of(report.observed_at)
-    if moment is None:
-        return None, None, "observation_time_unknown"
-    elapsed = evaluation_at - datetime.fromisoformat(moment)
-    if elapsed.days < 0:
-        return None, None, "future_observation"
-    if age_limit is None or age_limit < 0:
-        return None, None, "age_limit_unknown"
-    elapsed_microseconds = (elapsed.days * 86_400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
-    if elapsed_microseconds > age_limit * 1_000_000:
-        return None, None, "stale_observation"
-
     acquisition = report.context
-    problem = scope_problem(acquisition.scope, context.scope)
-    if problem:
-        return None, None, problem
     if m.value_of(acquisition.retail_kind) == "non_retail":
         return None, None, "non_retail"
     if m.value_of(acquisition.retail_kind) != "retail" or not acquisition.evidence:
@@ -179,72 +152,190 @@ def valid_context(context: m.PositionContext) -> bool:
     )
 
 
-def assess(
-    db: Connection,
+def observation_basis(db: Connection, selection: Selection, group: OfferGroup | None = None) -> m.CostBasis:
+    return m.CostBasis(
+        offer_id=group.offer_ids[0] if group is not None else None,
+        offer_ids=list(group.offer_ids) if group is not None else [],
+        offer_relation_ids=list(group.relation_ids) if group is not None else [],
+        related_event_ids=[event.event_id for event in selection.events],
+        report_ids=[report.report_id for event in selection.events for report in event.reports],
+        observation_resolution_ids=[
+            resolution_id for event in selection.events for resolution_id in resolution_refs(db, event.event_id)
+        ],
+        result="excluded",
+        reasons=[reason(code, "event", *ids) for code, ids in selection.exclusions],
+    )
+
+
+def set_catalog_basis(db: Connection, basis: m.CostBasis, ti: m.TradeItemRead) -> None:
+    basis.ti_id = ti.ti_id
+    basis.trade_item = ti
+    basis.product_id = ti.product_id
+    basis.product = product_read(require_row(db, "product", ti.product_id))
+    basis.catalog_change_ids = [
+        row["id"] for row in db.execute(
+            "SELECT id FROM catalog_change WHERE ti_id = ? OR (product_id = ? AND action = 'new_product_and_ti')"
+            " ORDER BY recorded_at, id", (ti.ti_id, ti.product_id),
+        )
+    ]
+
+
+def check_selection(
+    selection: Selection,
+    basis: m.CostBasis,
     *,
-    events: list[m.EventRead],
     context: m.PositionContext,
     evaluation_at: datetime,
     age_limit: int | None,
-    ti: m.TradeItemRead | None,
-    offer_id: str | None = None,
-    decision_ids: list[str] | None = None,
-    additional_offers: bool = False,
-    own_identity_unresolved: bool = False,
-) -> tuple[m.CostBasis, Fraction | None]:
-    product = product_read(require_row(db, "product", ti.product_id)) if ti is not None else None
-    catalog_changes = (
-        db.execute(
-            "SELECT id FROM catalog_change WHERE ti_id = ? OR (product_id = ? AND action = 'new_product_and_ti')"
-            " ORDER BY recorded_at, id",
-            (ti.ti_id, ti.product_id),
-        ).fetchall()
-        if ti is not None else []
-    )
-    lone_event = events[0] if len(events) == 1 else None
-    basis = m.CostBasis(
-        offer_id=offer_id,
-        event_id=lone_event.event_id if lone_event is not None else None,
-        related_event_ids=[event.event_id for event in events],
-        report_ids=[report.report_id for event in events for report in event.reports],
-        identity_decision_ids=decision_ids or [],
-        catalog_change_ids=[row["id"] for row in catalog_changes],
-        ti_id=ti.ti_id if ti is not None else None,
-        product_id=ti.product_id if ti is not None else None,
-        product=product,
-        trade_item=ti,
-        result="excluded",
-    )
+) -> bool:
+    offer_id = basis.offer_id
     scope = "offer" if offer_id is not None else "position"
-    relation_id = offer_id if offer_id is not None else context.position_id
-    if not events:
-        basis.reasons = [reason("no_collected_evidence" if offer_id else "own_price_missing", scope, relation_id)]
-    elif additional_offers:
-        basis.reasons = [reason("additional_offers_unsupported", scope, relation_id)]
-    elif own_identity_unresolved:
-        basis.reasons = [reason("own_identity_unresolved", "position", context.position_id)]
-    elif lone_event is None:
-        basis.reasons = [reason("additional_events_unsupported", scope, relation_id, *basis.related_event_ids)]
-    elif len(lone_event.reports) != 1:
-        basis.reasons = [reason("event_conflict", "event", lone_event.event_id, *basis.report_ids)]
-    elif ti is None:
-        basis.reasons = [reason("identity_unconfirmed", scope, relation_id)]
-    elif not valid_context(context):
-        basis.reasons = [reason("context_incomplete", "position", context.position_id)]
+    subject_id = offer_id if offer_id is not None else context.position_id
+    if selection.blocker is not None:
+        code, ids = selection.blocker
+        basis.reasons.append(reason(code, "event", *ids))
+    elif not selection.events:
+        code = "no_collected_evidence" if offer_id is not None else "own_price_missing"
+        basis.reasons.append(reason(code, scope, subject_id))
+    if selection.latest:
+        basis.event_id = selection.latest[0].row["id"]
+    if not valid_context(context):
+        basis.reasons.append(reason("context_incomplete", "position", context.position_id))
+        return False
+    if not selection.latest:
+        return False
+
+    fact = selection.latest[0]
+    problem = None
+    if age_limit is None or age_limit < 0:
+        problem = "age_limit_unknown"
     else:
-        report = lone_event.reports[0].report
-        problems = form_problems(product, ti, report)
-        if problems:
-            basis.reasons = [reason(problem, "event", lone_event.event_id) for problem in problems]
-        else:
-            acquisition, cost, problem = cost_inputs(context, report, ti, evaluation_at, age_limit)
-            if problem is None:
-                basis.result = "used"
-                basis.acquisition = acquisition
-                basis.cost = result_number(cost)
-                return basis, cost
-            basis.reasons = [reason(problem, "event", lone_event.event_id)]
-    return basis, None
+        elapsed = evaluation_at - fact.moment
+        elapsed_microseconds = (elapsed.days * 86_400 + elapsed.seconds) * 1_000_000 + elapsed.microseconds
+        if elapsed_microseconds > age_limit * 1_000_000:
+            problem = "stale_observation"
+    if problem is None:
+        problem = fact.context_problem
+    if problem is not None:
+        basis.reasons.append(reason(problem, "event", *fact_ids(selection.latest)))
+        return False
+    return True
+
+
+def set_cost(
+    basis: m.CostBasis, selection: Selection, context: m.PositionContext, ti: m.TradeItemRead,
+) -> Fraction | None:
+    acquisition, cost, problem = cost_inputs(context, selection.latest[0].report.report, ti)
+    if problem is not None:
+        basis.reasons.append(reason(problem, "event", *fact_ids(selection.latest)))
+        return None
+    basis.result = "used"
+    basis.acquisition = acquisition
+    basis.cost = result_number(cost)
+    return cost
+
+
+def assess_own(
+    db: Connection,
+    selection: Selection,
+    context: m.PositionContext,
+    evaluation_at: datetime,
+    age_limit: int | None,
+    ti: m.TradeItemRead,
+    identity_state: str,
+) -> tuple[m.CostBasis, Fraction | None, bool]:
+    basis = observation_basis(db, selection)
+    set_catalog_basis(db, basis, ti)
+    usable = check_selection(selection, basis, context=context, evaluation_at=evaluation_at, age_limit=age_limit)
+    # Cost and identity are independent: an uncertain price alone may leave a valid external comparison.
+    identity_reasons = []
+    for fact in selection.influential:
+        report = fact.report.report
+        problems = identity_issues(db, (basis.product, ti), report)
+        identity_reasons.extend(reason(code, "event", *fact.ids) for code in problems)
+    basis.reasons.extend(identity_reasons)
+    position_decision_ids = [
+        row["id"] for row in select_rows(db, "SELECT id FROM assortment_decision", position_id=context.position_id)
+    ]
+    identity_unresolved = (
+        identity_state != "confirmed" or bool(identity_reasons) or trade_item_status(db, ti.ti_id) != "active"
+    )
+    if identity_unresolved:
+        basis.reasons.append(reason("own_identity_unresolved", "position", context.position_id, *position_decision_ids))
+    cost = set_cost(basis, selection, context, ti) if usable and not identity_unresolved else None
+    return basis, cost, identity_unresolved
+
+
+def assess_offer(
+    db: Connection,
+    selection: Selection,
+    context: m.PositionContext,
+    evaluation_at: datetime,
+    age_limit: int | None,
+    group: OfferGroup,
+    own_ti: m.TradeItemRead,
+    own_identity_unresolved: bool,
+) -> tuple[m.CostBasis, Fraction | None]:
+    basis = observation_basis(db, selection, group)
+    usable = check_selection(selection, basis, context=context, evaluation_at=evaluation_at, age_limit=age_limit)
+    for code in group.issues:
+        issue_ids = (*group.offer_ids, *group.relation_ids)
+        if code == "possible_duplicate":
+            issue_ids += group.possible_offer_ids
+        basis.reasons.append(reason(code, "offer", *dict.fromkeys(issue_ids)))
+    if own_identity_unresolved:
+        basis.reasons.append(reason("own_identity_unresolved", "position", context.position_id))
+    if not usable or group.issues or own_identity_unresolved:
+        return basis, None
+
+    ti_ids = set()
+    has_identity_issue = False
+    for fact in selection.latest:
+        identity = resolve_identity(db, fact.row, fact.report, evaluation_at, offer_ids=group.offer_ids)
+        basis.identity_decision_ids.extend(identity.decision_ids)
+        basis.external_identity_report_ids.extend(identity.report_ids)
+        basis.external_identity_resolution_ids.extend(identity.resolution_ids)
+        basis.variant_change_ids.extend(identity.variant_change_ids)
+        basis.reasons.extend(identity.reasons)
+        has_identity_issue = has_identity_issue or bool(identity.reasons)
+        if identity.ti_id is not None:
+            ti_ids.add(identity.ti_id)
+    for field in ("identity_decision_ids", "external_identity_report_ids", "external_identity_resolution_ids", "variant_change_ids"):
+        setattr(basis, field, list(dict.fromkeys(getattr(basis, field))))
+    if len(ti_ids) > 1:
+        basis.reasons.append(reason("identity_conflict", "event", *fact_ids(selection.latest), *sorted(ti_ids)))
+        return basis, None
+    if has_identity_issue:
+        return basis, None
+    if not ti_ids:
+        basis.reasons.append(reason("identity_unconfirmed", "offer", *group.offer_ids))
+        return basis, None
+    [ti_id] = ti_ids
+    ti = trade_item_read(db, require_row(db, "trade_item", ti_id))
+    set_catalog_basis(db, basis, ti)
+    if ti.product_id != own_ti.product_id:
+        basis.reasons.append(reason("identity_conflict", "offer", *group.offer_ids, ti_id, own_ti.product_id))
+        return basis, None
+    return basis, set_cost(basis, selection, context, ti)
+
+
+def candidate_offer_ids(db: Connection, context: m.PositionContext, evaluation_at: datetime) -> set[str]:
+    candidates = set()
+    for candidate in select_rows(db, "SELECT * FROM candidate_link", position_id=context.position_id):
+        scope = scope_type.validate_json(candidate["scope"])
+        rows = select_rows(db, "SELECT * FROM observation_event", offer_id=candidate["offer_id"])
+        for row in rows:
+            event = event_read(db, row)
+            for entry in effective_reports(db, event) or event.reports:
+                report = entry.report
+                at = m.value_of(report.observed_at)
+                if (
+                    (at is None or datetime.fromisoformat(at) <= evaluation_at)
+                    and scope_problem(report.context.scope, context.scope) != "different_context"
+                    and scope_membership(scope, event.event_id, report) != "no"
+                ):
+                    candidates.add(candidate["offer_id"])
+    return candidates
 
 
 def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
@@ -252,51 +343,44 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
     evaluation_at = datetime.fromisoformat(moment)
     [context] = body.positions
     position = require_row(db, "assortment_position", context.position_id)
+    state, identity_state = position_state(db, context.position_id)
+    if state != "active":
+        raise CommandError(409, "position_retired", "Select an active assortment position.", position_id=context.position_id)
     own_ti = trade_item_read(db, require_row(db, "trade_item", position["ti_id"]))
     own_events = select_rows(db, "SELECT * FROM observation_event", position_id=position["id"])
-    own_basis, own_cost = assess(
-        db,
-        events=[event_read(db, row) for row in own_events],
-        context=context,
-        evaluation_at=evaluation_at,
-        age_limit=m.value_of(body.own_max_age_seconds),
-        ti=own_ti,
-    )
-    own_identity_unresolved = any(
-        issue.code in {
-            "additional_events_unsupported", "event_conflict", "identifiers_unsupported",
-            "identity_conflict", "identity_unconfirmed", "trade_item_form_conflict",
-        }
-        for issue in own_basis.reasons
+    own_basis, own_cost, own_identity_unresolved = assess_own(
+        db, select_latest(db, own_events, context, evaluation_at), context,
+        evaluation_at, m.value_of(body.own_max_age_seconds), own_ti, identity_state,
     )
 
-    offers = db.execute(
-        "SELECT offer.id, external_item.source FROM offer"
-        " JOIN external_item ON external_item.id = offer.external_item_id ORDER BY offer.id",
-    ).fetchall()
-    offers = [offer for offer in offers if body.external_sources is None or offer["source"] in body.external_sources]
+    decision_offers = db.execute(
+        "WITH decisions AS ("
+        " SELECT offer_id, NULL AS external_item_id, ti_id FROM identity_decision"
+        " UNION ALL SELECT offer_id, external_item_id, ti_id FROM scoped_identity_decision"
+        ") SELECT DISTINCT offer.id FROM decisions"
+        " JOIN offer ON decisions.offer_id = offer.id OR decisions.external_item_id = offer.external_item_id"
+        " JOIN trade_item ON trade_item.id = decisions.ti_id WHERE trade_item.product_id = ?",
+        (own_ti.product_id,),
+    )
+    candidates = {row["id"] for row in decision_offers}
+    candidates.update(candidate_offer_ids(db, context, evaluation_at))
+    sources = dict(db.execute(
+        "SELECT offer.id, external_item.source FROM offer JOIN external_item ON external_item.id = offer.external_item_id"
+    ))
     assessments = []
     eligible_costs = []
-    for offer in offers:
-        events = select_rows(db, "SELECT * FROM observation_event", offer_id=offer["id"])
-        decisions = db.execute(
-            "SELECT identity_decision.id, decision_event.event_id, trade_item.id AS ti_id, trade_item.product_id"
-            " FROM identity_decision JOIN decision_event ON decision_event.decision_id = identity_decision.id"
-            " JOIN trade_item ON trade_item.id = identity_decision.ti_id WHERE identity_decision.offer_id = ?",
-            (offer["id"],),
-        ).fetchall()
-        ti = None
-        if (
-            len(events) == len(decisions) == 1
-            and decisions[0]["event_id"] == events[0]["id"]
-            and decisions[0]["product_id"] == own_ti.product_id
+    for group in offer_groups(db, sorted(candidates)):
+        if body.external_sources is not None and not any(
+            sources[offer_id] in body.external_sources for offer_id in group.offer_ids
         ):
-            ti = trade_item_read(db, require_row(db, "trade_item", decisions[0]["ti_id"]))
-        basis, cost = assess(
-            db, events=[event_read(db, row) for row in events], context=context, evaluation_at=evaluation_at,
-            age_limit=m.value_of(body.external_max_age_seconds), ti=ti,
-            offer_id=offer["id"], decision_ids=[row["id"] for row in decisions], additional_offers=len(offers) > 1,
-            own_identity_unresolved=own_identity_unresolved,
+            continue
+        events = [
+            row for offer_id in group.offer_ids
+            for row in select_rows(db, "SELECT * FROM observation_event", offer_id=offer_id)
+        ]
+        basis, cost = assess_offer(
+            db, select_latest(db, events, context, evaluation_at), context, evaluation_at,
+            m.value_of(body.external_max_age_seconds), group, own_ti, own_identity_unresolved,
         )
         assessments.append(basis)
         if cost is not None:
@@ -305,16 +389,23 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
     reference = None
     delta = None
     significant = None
-    reasons = list(own_basis.reasons)
-    if own_identity_unresolved:
-        reasons.append(reason("own_identity_unresolved", "position", context.position_id))
+    reasons = list(own_basis.reasons) if own_cost is None else []
+    search_evidence = applicable_evidence(db, context, evaluation_at, body.external_sources, assessments)
+    reasons.extend(reason("not_found_in_reported_scope", "position", context.position_id, evidence_id)
+                   for evidence_id, _ in search_evidence)
+    aggregate = m.value_of(body.aggregate)
     if not eligible_costs:
         reasons.append(reason("no_eligible_offers", "position", context.position_id))
-    elif m.value_of(body.aggregate) is None:
+        if not search_evidence and not assessments:
+            reasons.append(reason("no_collected_evidence", "position", context.position_id))
+    elif aggregate is None:
         reasons.append(reason("aggregate_unknown", "field", context.position_id))
-    else:
-        # All supported aggregation rules return the sole eligible cost in I1.
+    elif len(eligible_costs) == 1:
         [reference] = eligible_costs
+    elif aggregate == "mean":
+        reference = sum(eligible_costs, Fraction(0)) / len(eligible_costs)
+    else:
+        reasons.append(reason("aggregate_unsupported", "field", context.position_id))
     if reference is not None and own_cost is not None:
         delta = 100 * (reference - own_cost) / own_cost
         threshold = rational(body.threshold_pct)
@@ -346,8 +437,9 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
                 eligible_offer_count=len(eligible_costs),
                 own_basis=own_basis,
                 offer_assessments=assessments,
+                search_evidence_ids=[evidence_id for evidence_id, _ in search_evidence],
                 reasons=reasons,
-                reference_note="One eligible offer." if reference is not None else None,
+                reference_note="One eligible offer." if reference is not None and len(eligible_costs) == 1 else None,
             )
         ],
     )
