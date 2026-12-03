@@ -4,3 +4,8 @@
 !.env.example
 /private/
 /local-data/
+
+# Local Python tooling.
+.venv/
+__pycache__/
+.pytest_cache/
