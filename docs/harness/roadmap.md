@@ -20,6 +20,8 @@
 
 Принятые контракты по [Issue #9](https://github.com/lehater/rss/issues/9) — [Stakeholder Needs](contracts/stakeholder-needs.md) и [Solution Scope](contracts/solution-scope.md). [Основания и проверка применимости на RSS](../harness-design.md#материалы-к-artifact-contracts) находятся в материалах проектирования Harness.
 
+Предложение по [#41](https://github.com/lehater/rss/issues/41): [Product Capability Model](contracts/product-capability-model.md) (контракт и ссылка на методику).
+
 ## System Analysis
 
 Рассматриваемый объект, его окружение, предметная семантика и обязательства на уровне системы.
