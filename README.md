@@ -12,6 +12,8 @@ RSS предназначен для поддержки деятельности 
 
 [System Analysis v0.1](docs/system-analysis.md) — ACCEPTED: интегрированная аналитическая спецификация, системные требования и определение V&V первого среза (#21).
 
+[Architecture / Detailed Design v0.1](docs/architecture-design.md) — PROPOSED: архитектура backend, хранение, HTTP API и план реализации первого среза (#21).
+
 ## Как начать работу
 
 - [Инженерные принципы](docs/engineering.md) — проектирование и проверка вертикальных срезов.
