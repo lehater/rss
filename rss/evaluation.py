@@ -4,7 +4,8 @@ from sqlite3 import Connection
 
 from . import models as m
 from .catalog_i2 import position_state, trade_item_status
-from .identity import identity_issues, resolve_identity, scope_membership, scope_type
+from .identity import bounds, identity_issues, inside, resolve_identity, scope_membership, scope_type
+from .identity_models import VariantInterval
 from .observation_resolutions import effective_reports, resolution_refs
 from .offer_relations import OfferGroup, offer_groups
 from .records import CommandError, event_read, product_read, require_row, select_rows, trade_item_read
@@ -319,14 +320,22 @@ def assess_offer(
     return basis, set_cost(basis, selection, context, ti)
 
 
-def candidate_offer_ids(db: Connection, context: m.PositionContext, evaluation_at: datetime) -> set[str]:
-    candidates = set()
+def applicable_candidates(db: Connection, context: m.PositionContext, evaluation_at: datetime) -> dict[str, list[str]]:
+    candidates = {}
     for candidate in select_rows(db, "SELECT * FROM candidate_link", position_id=context.position_id):
         scope = scope_type.validate_json(candidate["scope"])
-        rows = select_rows(db, "SELECT * FROM observation_event", offer_id=candidate["offer_id"])
+        offer_id = candidate["offer_id"]
+        rows = select_rows(db, "SELECT * FROM observation_event", offer_id=offer_id)
+        if not rows and isinstance(scope, VariantInterval):
+            requested = m.value_of(context.scope.variant_scope)
+            compatible = not isinstance(requested, m.ScopeExact) or requested.key == scope.variant_signature.key
+            if compatible and inside(evaluation_at, bounds(scope)):
+                candidates.setdefault(offer_id, []).append(candidate["id"])
+            continue
         for row in rows:
             event = event_read(db, row)
-            for entry in effective_reports(db, event) or event.reports:
+            reports = effective_reports(db, event) or event.reports
+            for entry in reports:
                 report = entry.report
                 at = m.value_of(report.observed_at)
                 if (
@@ -334,7 +343,11 @@ def candidate_offer_ids(db: Connection, context: m.PositionContext, evaluation_a
                     and scope_problem(report.context.scope, context.scope) != "different_context"
                     and scope_membership(scope, event.event_id, report) != "no"
                 ):
-                    candidates.add(candidate["offer_id"])
+                    candidates.setdefault(offer_id, []).append(candidate["id"])
+                    break
+            else:
+                continue
+            break
     return candidates
 
 
@@ -362,8 +375,8 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
         " JOIN trade_item ON trade_item.id = decisions.ti_id WHERE trade_item.product_id = ?",
         (own_ti.product_id,),
     )
-    candidates = {row["id"] for row in decision_offers}
-    candidates.update(candidate_offer_ids(db, context, evaluation_at))
+    candidate_links = applicable_candidates(db, context, evaluation_at)
+    candidates = {row["id"] for row in decision_offers} | candidate_links.keys()
     sources = dict(db.execute(
         "SELECT offer.id, external_item.source FROM offer JOIN external_item ON external_item.id = offer.external_item_id"
     ))
@@ -382,6 +395,10 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
             db, select_latest(db, events, context, evaluation_at), context, evaluation_at,
             m.value_of(body.external_max_age_seconds), group, own_ti, own_identity_unresolved,
         )
+        basis.candidate_ids = [record_id for offer_id in group.offer_ids for record_id in candidate_links.get(offer_id, [])]
+        if basis.candidate_ids and not events:
+            basis.reasons = [item for item in basis.reasons if item.code != "no_collected_evidence"]
+            basis.reasons.append(reason("identity_unconfirmed", "offer", *group.offer_ids, *basis.candidate_ids))
         assessments.append(basis)
         if cost is not None:
             eligible_costs.append(cost)

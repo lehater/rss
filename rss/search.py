@@ -72,8 +72,10 @@ def applicable_evidence(
     # describe an already found candidate as absent on its source.
     found_sources = set()
     for basis in assessments:
-        if basis.offer_id is not None and basis.report_ids:
-            if basis.reasons and all(reason.code in {"future_observation", "different_context"} for reason in basis.reasons):
+        if basis.offer_id is not None and (basis.candidate_ids or basis.report_ids):
+            if not basis.candidate_ids and basis.reasons and all(
+                reason.code in {"future_observation", "different_context"} for reason in basis.reasons
+            ):
                 continue
             offer_ids = basis.offer_ids or [basis.offer_id]
             found_sources.update(
