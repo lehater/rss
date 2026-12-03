@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rss.api import create_app
-from rss.storage import connection, migrate, revision, transaction
+from rss.storage import StorageConfigurationError, connection, migrate, revision, transaction
 from tests.scenario_i1 import admission, evaluate, known, observation, request, run_scenario
 
 
@@ -27,6 +27,15 @@ def test_a02_positive_http_path_and_schema_replay(database):
     migrate(database)
     with TestClient(create_app(database)) as client:
         assert evaluate(client, payload, revision) == expected
+
+
+def test_incomplete_database_cannot_start_even_with_current_version(database):
+    with connection(database) as db, transaction(db, write=True):
+        db.execute("DROP TABLE observation_report")
+
+    with pytest.raises(StorageConfigurationError, match="schema is incomplete"):
+        with TestClient(create_app(database)):
+            pytest.fail("The server accepted a partial schema")
 
 
 def test_structural_errors_do_not_echo_inputs(database):

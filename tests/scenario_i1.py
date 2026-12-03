@@ -138,12 +138,22 @@ def run_scenario(client):
         price="480.0000", delivery="60.00",
     )
     offer_fact = write("/observations", external)
-    check_stored_observation(client, offer_fact, external, revision)
+    persisted_report = check_stored_observation(client, offer_fact, external, revision)
     assert_empty_master(client, revision)
     repeated = request(client, "POST", "/observations", 200, external)
     assert repeated["revision"] == revision
     assert repeated["data"]["outcome"] == "repeated"
     assert repeated["data"]["report_id"] == offer_fact["report_id"]
+    repeated = request(client, "POST", "/observations", 200, {
+        "subject": external["subject"],
+        "event_id": offer_fact["event_id"],
+        "report": persisted_report,
+    })
+    assert repeated["revision"] == revision
+    assert repeated["data"] == {
+        "event_id": offer_fact["event_id"], "report_id": offer_fact["report_id"],
+        "outcome": "repeated", "issues": [],
+    }
 
     own_master = write("/catalog/admissions", admission(revision))
     pack_master = write("/catalog/admissions", {
@@ -236,6 +246,7 @@ def check_stored_observation(client, fact, original, revision):
     [report] = event["reports"]
     assert report["report_id"] == fact["report_id"]
     assert_preserved(report["report"], original["report"])
+    return report["report"]
 
 
 def assert_preserved(stored, original):

@@ -5,6 +5,11 @@ import sqlite3
 
 SCHEMA_VERSION = 1
 DATABASE_NAME = "rss.sqlite3"
+REQUIRED_TABLES = frozenset({
+    "metadata", "product", "trade_item", "catalog_change", "assortment_position",
+    "external_item", "offer", "observation_event", "observation_report",
+    "identity_decision", "decision_event",
+})
 
 
 class StorageConfigurationError(Exception):
@@ -66,7 +71,10 @@ def schema_version(db: sqlite3.Connection) -> int:
 
 
 def revision(db: sqlite3.Connection) -> int:
-    return db.execute("SELECT data_revision FROM metadata WHERE singleton = 1").fetchone()[0]
+    row = db.execute("SELECT data_revision FROM metadata WHERE singleton = 1").fetchone()
+    if row is None or type(row[0]) is not int or row[0] < 0:
+        raise StorageConfigurationError("The database revision is missing or invalid.")
+    return row[0]
 
 
 def advance_revision(db: sqlite3.Connection) -> int:
@@ -101,6 +109,9 @@ def migrate(db_path: Path) -> None:
 def verify_schema(db: sqlite3.Connection) -> None:
     if schema_version(db) != SCHEMA_VERSION:
         raise StorageConfigurationError("Unsupported database schema version. Run the migration first.")
+    tables = {row["name"] for row in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
+    if not REQUIRED_TABLES.issubset(tables):
+        raise StorageConfigurationError("The database schema is incomplete.")
     revision(db)
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise StorageConfigurationError("The database fails the foreign key check.")

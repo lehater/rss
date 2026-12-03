@@ -169,7 +169,7 @@ def register_observation(db: Connection, body: m.ObservationInput) -> m.Observat
         event_id = event["id"]
         previous_reports = select_rows(db, "SELECT * FROM observation_report", event_id=event_id)
         for previous in previous_reports:
-            if previous["payload"] == payload:
+            if m.ObservationReport.model_validate_json(previous["payload"]) == body.report:
                 return m.ObservationWrite(event_id=event_id, report_id=previous["id"], outcome="repeated")
 
     report_id = new_id()
