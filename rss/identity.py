@@ -2,6 +2,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from fractions import Fraction
+from itertools import combinations
 from sqlite3 import Connection, Row
 from typing import Literal
 
@@ -513,11 +514,14 @@ def validate_confirmation(db: Connection, body: i.IdentityInput) -> None:
         for read in basis:
             issues = identity_issues(db, target, read.report)
             established = [read.report]
+            testimony = [read]
             for subject in event_subjects(db, event):
                 for record, applies in external_active_at(db, subject, event, read.report):
+                    testimony.append(record)
                     issues.extend(identity_issues(db, target, record.report))
                     if applies == "yes":
                         established.append(record.report)
+            issues.extend(code for code, _ in testimony_conflicts(db, testimony))
             if not complete_identity(established):
                 issues.append("identity_unconfirmed")
             if issues:
@@ -527,20 +531,30 @@ def validate_confirmation(db: Connection, body: i.IdentityInput) -> None:
                 )
             supported = True
     if isinstance(body.scope, i.VariantInterval):
-        for record in list_external_identity(db, subject=body.subject).reports:
+        testimony = []
+        for related in related_subjects(db, body.subject):
+            testimony.extend(list_external_identity(db, subject=related).reports)
+        applicable = []
+        for record in testimony:
             report = record.report
             masks = [mask for _, mask in report_masks(db, record.report_id)]
             if not overlap_after_masks(db, report.scope, body.scope, masks):
                 continue
+            applicable.append(record)
             issues = identity_issues(db, target, report)
             if issues:
                 conflict("confirmation_unresolved", "An external report conflicts with the proposed scope.",
                          report_id=record.report_id, issues=issues)
             if (
-                not masks and scope_covers(db, report.scope, body.scope)
+                record.subject == body.subject and not masks and scope_covers(db, report.scope, body.scope)
                 and not identity_issues(db, target, report, require_complete=True)
             ):
                 supported = True
+        for code, report_ids in testimony_conflicts(db, applicable, confirmation_scope=body.scope):
+            conflict(
+                "confirmation_unresolved", "External reports conflict in the proposed scope.",
+                report_ids=report_ids, issues=[code],
+            )
     if not supported:
         conflict("confirmation_unresolved", "The scope requires independently established trade item evidence.")
 
@@ -610,7 +624,10 @@ def insert_external_report(db: Connection, subject: i.Subject, report: i.Externa
     return report_id
 
 
-def report_pair_issues(left: i.ExternalIdentityReport, right: i.ExternalIdentityReport) -> list[str]:
+def report_pair_issues(
+    left: i.ExternalIdentityReport | m.ObservationReport,
+    right: i.ExternalIdentityReport | m.ObservationReport,
+) -> list[str]:
     left_props, right_props = left.variant_properties, right.variant_properties
     issues = property_conflicts((left_props, left_props), (right_props, right_props))
     codes_left = {catalog.identifier_status(identifier)[0] for identifier in left.claimed_identifiers} - {None}
@@ -618,6 +635,54 @@ def report_pair_issues(left: i.ExternalIdentityReport, right: i.ExternalIdentity
     if codes_left and codes_right and codes_left != codes_right:
         issues.append("identifier_assignment_conflict")
     return issues
+
+
+def testimony_conflicts(
+    db: Connection, reports: Sequence[i.ExternalIdentityReportRead | m.ReportRead],
+    *, confirmation_scope: i.VariantInterval | None = None,
+) -> Iterable[tuple[str, list[str]]]:
+    for left, right in combinations(reports, 2):
+        issues = report_pair_issues(left.report, right.report)
+        if issues and isinstance(left, i.ExternalIdentityReportRead) and isinstance(right, i.ExternalIdentityReportRead):
+            overlap = (
+                testimony_overlap(db, left, right, confirmation_scope) if confirmation_scope is not None
+                else scopes_may_overlap(db, left.report.scope, right.report.scope)
+            )
+            if not overlap:
+                continue
+        for code in issues:
+            yield code, [left.report_id, right.report_id]
+
+
+def testimony_overlap(
+    db: Connection, left: i.ExternalIdentityReportRead, right: i.ExternalIdentityReportRead,
+    confirmation_scope: i.VariantInterval,
+) -> bool:
+    scopes = (left.report.scope, right.report.scope, confirmation_scope)
+    masks = [mask for record in (left, right) for _, mask in report_masks(db, record.report_id)]
+    for scope in scopes:
+        if isinstance(scope, i.EventScope):
+            for event_id in scope.event_ids:
+                event = require_row(db, "observation_event", event_id)
+                if (
+                    all(event_membership(db, item, event) != "no" for item in scopes)
+                    and all(event_membership(db, mask, event) != "yes" for mask in masks)
+                ):
+                    return True
+            return False
+    extent = bounds(confirmation_scope)
+    for scope in scopes[:2]:
+        if isinstance(scope, i.VariantInterval):
+            if scope.variant_signature.key != confirmation_scope.variant_signature.key:
+                return False
+            extent = interval_intersection(extent, bounds(scope))
+            if extent is None:
+                return False
+    return not any(isinstance(mask, i.FullMask) for mask in masks) and not interval_covered(extent, [
+        bounds(mask) for mask in masks
+        if isinstance(mask, i.VariantInterval)
+        and mask.variant_signature.key == confirmation_scope.variant_signature.key
+    ])
 
 
 def external_report_issues(db: Connection, subject: i.Subject, report: i.ExternalIdentityReport) -> list[str]:
@@ -676,13 +741,22 @@ def check_variant_change(db: Connection, subject: i.Subject, change: i.VariantCh
             "SELECT 1 FROM external_identity_resolution WHERE supersedes_id = ?", (change.supersedes_id,),
         ).fetchone() is not None:
             conflict("variant_change_already_superseded", "The prior change has already been superseded.")
+        previous_cutoff = change_instant(previous)
+        cutoff = change_instant(change)
+        if (
+            previous.kind != "retracted" and change.kind != "retracted" and cutoff is not None
+            and (previous_cutoff is None or cutoff > previous_cutoff)
+        ):
+            conflict(
+                "variant_change_scope_unproven",
+                "The proposed change leaves part of the prior continuity decision unresolved.",
+            )
         previous_key = signature_key(previous.old_variant_signature)
         if previous_key is not None and (
             old_key not in (None, previous_key) or old_key is None and change.kind != "retracted"
         ):
             conflict("variant_change_scope_unproven", "The correction must cover the prior change's variant.")
         if previous_key is None and old_key is not None:
-            previous_cutoff = change_instant(previous)
             affected_keys = {
                 variant_key(read.report)
                 for event in subject_events(db, subject)
@@ -903,6 +977,10 @@ def resolve_identity(
             (record, applies) for subject in subjects
             for record, applies in external_active_at(db, subject, event, report.report)
         ]
+        testimony = [report, *(item for item in effective_reports if item.report_id != report.report_id)]
+        testimony.extend(record for record, _ in active)
+        for code, report_ids in testimony_conflicts(db, testimony):
+            explain(code, "Applicable identity evidence is contradictory.", report_ids)
         for read in [report, *effective_reports]:
             for code in identity_issues(db, target, read.report):
                 explain(code, "The observation is inconsistent with the confirmed trade item.", [read.report_id])

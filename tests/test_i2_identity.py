@@ -1,11 +1,18 @@
 from datetime import datetime
+from fractions import Fraction
 
 import pytest
+from fastapi.testclient import TestClient
 
 from rss import identity, identity_models as i, models as m, records as r
+from rss.api import create_app
 from rss.offer_relations import OfferRelationInput, add_offer_relation
 from rss.storage import connection, migrate, revision, transaction
-from tests.scenario_i1 import admission, evidence, known, observation
+from tests.scenario_i1 import admission, evidence, known, observation, request
+from tests.scenario_i2 import (
+    BEFORE_CHANGE, CHANGE, VARIANT, Scenario, assert_offer_reason, cost, four_offers,
+)
+from tests.scenario_i2 import event_scope as http_event_scope
 
 
 START = "2026-01-03T08:00:00Z"
@@ -228,3 +235,90 @@ def test_card_conflict_follows_proven_same_offer_group(scenario):
     result = assess(db, event.event_id)
     assert codes(result) == {"identity_conflict"}
     assert result.report_ids == [saved.report_id]
+
+
+@pytest.fixture
+def client(tmp_path):
+    database = tmp_path / "synthetic-identity-http.sqlite3"
+    migrate(database)
+    with TestClient(create_app(database)) as http:
+        yield http
+
+
+def test_unassigned_gtin_claims_conflict_with_one_another(client):
+    world = Scenario(client)
+    offer_id, event_id = four_offers(world)["x"]
+    subject = {"kind": "offer", "id": offer_id}
+    scope = http_event_scope(event_id)
+    cost(world.compare(), 13, 4)
+
+    def claim(code, status):
+        return world.write("/external/identity-reports", {
+            "subject": subject,
+            "report": {
+                "scope": scope,
+                "claimed_identifiers": [{"scheme": "GTIN", "raw_code": code, "evidence": evidence("synthetic:code")}],
+                "evidence": evidence("synthetic:separate-code-claim"),
+            },
+        }, status=status)
+
+    first = claim("00000000000017", 201)
+    cost(world.compare(), 13, 4)
+    second = claim("00000000000024", 200)
+    assert second["outcome"] == "conflict"
+    assert second["issues"] == ["identifier_assignment_conflict"]
+
+    result = world.compare()
+    cost(result, Fraction(44, 3), 3)
+    assessment = assert_offer_reason(result, offer_id, "identifier_assignment_conflict")
+    report_ids = {first["report_id"], second["report_id"]}
+    assert set(assessment["external_identity_report_ids"]) == report_ids
+    [reason] = [row for row in assessment["reasons"] if row["code"] == "identifier_assignment_conflict"]
+    assert set(reason["related_ids"]) == report_ids | {event_id}
+    rejection = request(client, "POST", "/identity/decisions", 409, {
+        "expected_revision": world.revision, "subject": subject, "state": "confirmed",
+        "ti_id": world.ti, "scope": scope, "reason": "Synthetic renewed confirmation",
+        "evidence": evidence("synthetic:renewed-confirmation"),
+    })["error"]
+    assert rejection["code"] == "confirmation_unresolved"
+    assert rejection["details"]["issues"] == ["identifier_assignment_conflict"]
+    cost(world.compare(), Fraction(44, 3), 3)
+    world.write("/corrections/external-identity", {
+        "subject": subject, "dismiss": [{"report_id": second["report_id"], "mask": {"kind": "all"}}],
+        "reason": "Synthetic erroneous claim resolved", "evidence": evidence("synthetic:code-proof"),
+    }, guard=True)
+    cost(world.compare(), 13, 4)
+
+
+def test_later_disputed_cutoff_cannot_supersede_earlier_uncertainty(client):
+    world = Scenario(client)
+    offer_id, _ = four_offers(world)["x"]
+    subject = {"kind": "offer", "id": offer_id}
+    path = "/corrections/external-identity"
+    dispute = {
+        "kind": "disputed", "affected_offer_id": offer_id, "old_variant_signature": known(VARIANT),
+        "effective_at": known(CHANGE), "evidence": evidence("synthetic:uncertain-variant-continuity"),
+    }
+
+    def correction(change):
+        return {"subject": subject, "variant_change": change,
+                "reason": "Synthetic continuity review", "evidence": evidence("synthetic:review")}
+
+    previous = world.write(path, correction(dispute), guard=True)["resolution_id"]
+    cost(world.compare(moment=BEFORE_CHANGE), 13, 4)
+    at_cutoff = world.compare(moment=CHANGE)
+    cost(at_cutoff, Fraction(44, 3), 3)
+    assert_offer_reason(at_cutoff, offer_id, "variant_continuity_unknown")
+
+    narrowed = {**dispute, "supersedes_id": previous, "effective_at": known("2026-01-03T11:30:00+00:00")}
+    refusal = request(client, "POST", path, 409, {
+        **correction(narrowed), "expected_revision": world.revision,
+    })["error"]
+    assert refusal["code"] == "variant_change_scope_unproven"
+    assert world.compare(moment=CHANGE) == at_cutoff
+
+    world.write(path, correction({
+        "kind": "retracted", "affected_offer_id": offer_id, "supersedes_id": previous,
+        "evidence": evidence("synthetic:dispute-proven-wrong"),
+    }), guard=True)
+    cost(world.compare(moment=CHANGE), 13, 4)

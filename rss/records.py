@@ -349,29 +349,3 @@ def include_position(db: Connection, body: m.AssortmentInput) -> m.AssortmentWri
         (position_id, body.ti_id, body.sku, encode_evidence(body.evidence), body.reason, now()),
     )
     return m.AssortmentWrite(position_id=position_id, state="active")
-
-
-def form_problems(product: m.ProductRead, ti: m.TradeItemRead, report: m.ObservationReport) -> list[str]:
-    problems = []
-    properties = report.variant_properties
-    for name in m.FastenerProperties.model_fields:
-        observed = m.value_of(getattr(properties, name))
-        established = m.value_of(getattr(product.properties, name))
-        if observed is None:
-            problems.append("identity_unconfirmed")
-        elif name in ("length_mm", "diameter_mm"):
-            if Fraction(observed) != Fraction(established):
-                problems.append("identity_conflict")
-        elif observed != established:
-            problems.append("identity_conflict")
-    reported_form = m.value_of(properties.package_form)
-    if reported_form != m.value_of(ti.package_form):
-        problems.append("trade_item_form_conflict" if reported_form else "identity_unconfirmed")
-    quantity = m.value_of(properties.content_quantity)
-    unit = m.value_of(properties.unit)
-    if (
-        (quantity is not None and Fraction(quantity) != Fraction(m.value_of(ti.content_quantity)))
-        or (unit is not None and unit != m.value_of(ti.unit))
-    ):
-        problems.append("trade_item_form_conflict")
-    return list(dict.fromkeys(problems))
