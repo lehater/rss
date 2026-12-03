@@ -6,7 +6,7 @@ RSS предназначен для поддержки деятельности 
 
 [Product Vision v0.1](docs/product-vision.md) — видение продукта и контекст первой итерации.
 
-[Stakeholder Needs v0.1](docs/stakeholder-needs.md) — потребности заинтересованных сторон (предложение).
+[Stakeholder Needs v0.1](docs/stakeholder-needs.md) — потребности заинтересованных сторон (согласованы для первого пилота).
 
 ## Как начать работу
 
