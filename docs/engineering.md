@@ -14,7 +14,7 @@
 
 ## Engineering Roadmap
 
-[Engineering Roadmap v0.1](harness/roadmap.md) описывает инженерные результаты и связи между ними. Карта предложена для согласования в рамках [Issue #7](https://github.com/lehater/rss/issues/7).
+[Engineering Roadmap v0.1](harness/roadmap.md) описывает инженерные результаты и связи между ними. Координатор принял карту в рамках [Issue #7](https://github.com/lehater/rss/issues/7).
 
 ## Вертикальный срез
 
