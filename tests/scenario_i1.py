@@ -140,6 +140,7 @@ def run_scenario(client):
     offer_fact = write("/observations", external)
     persisted_report = check_stored_observation(client, offer_fact, external, revision)
     assert_empty_master(client, revision)
+    assert request(client, "GET", "/identity/decisions?subject_id=" + offer_id, 200)["data"] == []
     repeated = request(client, "POST", "/observations", 200, external)
     assert repeated["revision"] == revision
     assert repeated["data"]["outcome"] == "repeated"

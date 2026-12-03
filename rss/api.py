@@ -67,9 +67,12 @@ def create_app(db_path: Path) -> FastAPI:
         responses={code: {"model": m.ErrorResponse} for code in (404, 409, 422, 500, 503)},
     )
 
-    def read(operation):
+    def read(operation, **references):
         with connection(db_path) as db, transaction(db):
             current = revision(db)
+            for table, record_id in references.items():
+                if record_id is not None:
+                    r.require_row(db, table, record_id)
             result = operation(db)
         return {"data": result, "revision": current}
 
@@ -101,7 +104,7 @@ def create_app(db_path: Path) -> FastAPI:
         return read(lambda db: [
             r.item_read(row)
             for row in r.select_rows(db, "SELECT * FROM external_item", id=id, source=source)
-        ])
+        ], external_item=id)
 
     @router.post(
         "/external/offers", status_code=201, response_model=m.Response[m.OfferWrite],
@@ -120,7 +123,7 @@ def create_app(db_path: Path) -> FastAPI:
         return read(lambda db: [
             r.offer_read(row)
             for row in r.select_rows(db, query, **{"offer.id": id, "external_item_id": item_id, "source": source})
-        ])
+        ], offer=id, external_item=item_id)
 
     @router.post(
         "/observations", status_code=201, response_model=m.Response[m.ObservationWrite],
@@ -137,14 +140,15 @@ def create_app(db_path: Path) -> FastAPI:
     ):
         if (subject_kind is None) != (subject_id is None):
             raise r.CommandError(422, "invalid_subject_filter", "Provide both subject kind and subject ID.")
+        offer_id = subject_id if subject_kind == "offer" else None
+        position_id = subject_id if subject_kind == "position" else None
         return read(lambda db: [
             r.event_read(db, row)
             for row in r.select_rows(
                 db, "SELECT * FROM observation_event", id=event_id,
-                offer_id=subject_id if subject_kind == "offer" else None,
-                position_id=subject_id if subject_kind == "position" else None,
+                offer_id=offer_id, position_id=position_id,
             )
-        ])
+        ], observation_event=event_id, offer=offer_id, assortment_position=position_id)
 
     @router.post(
         "/catalog/admissions", status_code=201, response_model=m.Response[m.AdmissionWrite],
@@ -165,6 +169,8 @@ def create_app(db_path: Path) -> FastAPI:
                 ).fetchall()
                 product_id = trade_items[0]["product_id"] if trade_items else id
                 products = r.select_rows(db, "SELECT * FROM product", id=product_id)
+                if not products:
+                    raise r.CommandError(404, "record_not_found", "The requested record does not exist.")
             return m.CatalogRead(
                 products=[r.product_read(row) for row in products],
                 trade_items=[r.trade_item_read(db, row) for row in trade_items],
@@ -181,7 +187,7 @@ def create_app(db_path: Path) -> FastAPI:
         return read(lambda db: [
             r.position_read(row)
             for row in r.select_rows(db, "SELECT * FROM assortment_position", id=id)
-        ])
+        ], assortment_position=id)
 
     @router.post("/identity/decisions", status_code=201, response_model=m.Response[m.IdentityWrite])
     def post_decision(body: m.IdentityInput, response: Response):
@@ -196,7 +202,7 @@ def create_app(db_path: Path) -> FastAPI:
         return read(lambda db: [
             r.identity_read(db, row)
             for row in r.select_rows(db, "SELECT * FROM identity_decision", id=id, ti_id=ti_id, offer_id=subject_id)
-        ])
+        ], identity_decision=id, trade_item=ti_id, offer=subject_id)
 
     @router.post("/price-evaluations", response_model=m.Response[m.Evaluation])
     def post_evaluation(body: m.ComparisonRequest):

@@ -60,6 +60,21 @@ def test_structural_errors_do_not_echo_inputs(database):
         assert health["revision"] == 0
 
 
+def test_unknown_local_read_filters_return_404(database):
+    with TestClient(create_app(database)) as client:
+        for path in (
+            "/catalog?id=synthetic-missing", "/assortment?id=synthetic-missing",
+            "/external/items?id=synthetic-missing", "/external/offers?id=synthetic-missing",
+            "/external/offers?item_id=synthetic-missing", "/observations?event_id=synthetic-missing",
+            "/observations?subject_kind=offer&subject_id=synthetic-missing",
+            "/observations?subject_kind=position&subject_id=synthetic-missing",
+            "/identity/decisions?id=synthetic-missing", "/identity/decisions?ti_id=synthetic-missing",
+            "/identity/decisions?subject_id=synthetic-missing",
+        ):
+            error = request(client, "GET", path, 404)["error"]
+            assert error["code"] == "record_not_found"
+
+
 def test_two_writes_with_same_revision_commit_only_once(database):
     with TestClient(create_app(database)) as client, ThreadPoolExecutor(2) as pool:
         start = Barrier(2, timeout=5)
