@@ -33,18 +33,26 @@ REST возвращает `Type`, а GraphQL возвращает `Created`, `Up
 
 ## Автоматизация
 
-GraphQL подтвердил шесть включённых встроенных workflows. Названия показывают событие или назначение правила. Приведённые эффекты описывают возможности GitHub.
+Снимок на 3 декабря 2026 года: исходные шесть включённых workflows подтверждены GraphQL, их условия и целевые значения — предоставленными владельцем скриншотами GitHub UI. Владелец затем подтвердил отключение Auto-close issue и автоматического закрытия связанных Issues при merge в настройках репозитория. Остальные настройки сохраняются по согласованному решению. Итоговое состояние двух изменённых настроек зафиксировано по подтверждению владельца, без повторного чтения UI/API.
 
-| Включённый workflow | Событие или назначение |
-| --- | --- |
-| Auto-add sub-issues to project | Добавление подзадач родительской Issue в Project |
-| Auto-close issue | Закрытие Issue при настроенном переходе Status |
-| Item added to project | Назначение Status при добавлении карточки |
-| Item closed | Обновление Status при закрытии элемента |
-| Pull request linked to issue | Обновление Status при привязке PR к Issue |
-| Pull request merged | Обновление Status при слиянии PR |
+| Workflow | Условие и действие по UI | Итоговое состояние |
+| --- | --- | --- |
+| Auto-add sub-issues to project | Элемент имеет sub-issues → добавить подзадачи в Project | On |
+| Auto-close issue | Status обновлён на Done → закрыть Issue | Off (было On) |
+| Item added to project | Добавлена Issue или PR → Status: Todo | On |
+| Item closed | Закрыта Issue или PR → Status: Done | On |
+| Pull request linked to issue | PR связан с Issue → Status: In Progress | On |
+| Pull request merged | PR слит → Status: Done; использовать как состояние PR, не как свидетельство приёмки связанной Issue | On |
+| Auto-add to project | Новая/обновлённая карточка RSS соответствует фильтру `is:issue,pr is:open label:bug` → добавить | Off |
+| Auto-archive items | `is:issue is:closed updated:<@today-2w` → архивировать | Off |
+| Code changes requested | PR получил запрос изменений → Status: In Progress | Off |
+| Code review approved | PR одобрен → Status: In Progress | Off |
+| Item reopened | Issue или PR переоткрыта → Status: In Progress | Off |
+| Sync with issue status | Отдельная настройка синхронизации | Off по индикатору списка UI |
 
-API подтвердил имена и состояние включения. Условия срабатывания, параметры действий, целевые статусы и состояние отдельной настройки `Sync with issue status` остались непроверенными. Их можно сверить в GitHub UI в разделе Workflows. В принятой ветке RSS нет GitHub Actions workflows, и REST-реестр Actions репозитория пуст на дату проверки. [Встроенная автоматизация GitHub](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations), [схема ProjectV2Workflow](https://docs.github.com/en/graphql/reference/projects#projectv2workflow).
+В репозитории отключена настройка автоматического закрытия Issues при слиянии связанных PR (`Auto-close issues with merged linked pull requests`, подтверждение владельца). Это отдельный механизм GitHub, не workflow Project. Не полагаться на merge PR как на приёмку результата Issue. Фактическое срабатывание правил и их взаимодействие после изменений не проверялись экспериментально.
+
+В принятой ветке RSS нет GitHub Actions workflows, и REST-реестр Actions репозитория пуст на дату исходной проверки. [Workflows Project](https://github.com/users/lehater/projects/7/workflows), [встроенная автоматизация GitHub](https://docs.github.com/en/issues/planning-and-tracking-with-projects/automating-your-project/using-the-built-in-automations), [схема ProjectV2Workflow](https://docs.github.com/en/graphql/reference/projects#projectv2workflow).
 
 ## GitHub CLI
 
@@ -57,7 +65,7 @@ API подтвердил имена и состояние включения. У
 
 - Одна таблица и три статуса поддерживают общую очередь продукта и Harness. Горизонты Now / Next / Later используются в [продуктовом планировании](product-management.md#product--release-planning). Готовность и блокировки проверяются по [методике управления работами](coordination.md#project--delivery-management) и [зависимостям Issues](../repository.md#зависимости-задач). `Todo` может включать кандидатов и готовые работы, а `In Progress` охватывает начатую работу с открытой блокировкой или ожиданием ревью.
 - Priority пригоден для выражения согласованной значимости работы. Границы между уровнями и назначение Reasoning методикой не определены. При повторяющихся разночтениях стоит согласовать трактовку уровней и отдельно решить, используется ли Reasoning для планирования или выбора настроек агента.
-- Встроенные переходы могут расходиться с [порядком приёмки](coordination.md#контрольные-точки-и-приёмка), если закрытие Issue, привязка или слияние PR автоматически завершают работу до человеческой приёмки, либо перевод карточки в Done закрывает Issue раньше согласованного решения. В UI стоит сверить условия, целевые статусы и Sync with issue status. Если обнаружится такой маршрут, согласовать ограничение или отключение соответствующего правила.
+- Согласованная конфигурация устраняет два известных автоматических маршрута закрытия Issue без отдельной приёмки: Auto-close issue и закрытие при merge связанного PR. Порядок завершения — по [контрольным точкам и приёмке](coordination.md#контрольные-точки-и-приёмка). После закрытия Issue проверить переход карточки в Done. При переоткрытии или добавлении уже закрытой Issue проверить и при необходимости явно исправить Status (Item reopened выключен, Item added устанавливает Todo). Статус связанного PR не заменяет состояние Issue. При расхождении фактического поведения с ожидаемым зафиксировать его и согласовать коррекцию.
 
 ## Локальная среда и Docker
 
