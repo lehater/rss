@@ -193,6 +193,13 @@ def test_v07_found_candidate_without_price_supersedes_negative_search_in_scope(c
     assert current["search_evidence_ids"] == []
     basis = assert_offer_reason(current, offer_id, "identity_unconfirmed")
     assert basis["candidate_ids"] == [candidate_id] and not basis["report_ids"]
+    future = world.event("offer", offer_id, "future-only", "11", moment="2026-01-03T14:00:00+00:00")
+    current = world.compare(moment=CHANGE)
+    cost(current, None, 0)
+    assert current["search_evidence_ids"] == []
+    basis = assert_offer_reason(current, offer_id, "identity_unconfirmed")
+    assert basis["candidate_ids"] == [candidate_id]
+    assert future["report_id"] in assert_offer_reason(current, offer_id, "future_observation")["report_ids"]
 
 
 def test_v07_missing_price_retains_reference_unless_own_identity_disputed(client):

@@ -320,34 +320,36 @@ def assess_offer(
     return basis, set_cost(basis, selection, context, ti)
 
 
+def candidate_event_applies(db, row, scope, context, evaluation_at) -> bool:
+    event = event_read(db, row)
+    for entry in effective_reports(db, event) or event.reports:
+        report = entry.report
+        at = m.value_of(report.observed_at)
+        if (
+            (at is None or datetime.fromisoformat(at) <= evaluation_at)
+            and scope_problem(report.context.scope, context.scope) != "different_context"
+            and scope_membership(scope, event.event_id, report) != "no"
+        ):
+            return True
+    return False
+
+
 def applicable_candidates(db: Connection, context: m.PositionContext, evaluation_at: datetime) -> dict[str, list[str]]:
     candidates = {}
     for candidate in select_rows(db, "SELECT * FROM candidate_link", position_id=context.position_id):
         scope = scope_type.validate_json(candidate["scope"])
         offer_id = candidate["offer_id"]
-        rows = select_rows(db, "SELECT * FROM observation_event", offer_id=offer_id)
-        if not rows and isinstance(scope, VariantInterval):
-            requested = m.value_of(context.scope.variant_scope)
-            compatible = not isinstance(requested, m.ScopeExact) or requested.key == scope.variant_signature.key
-            if compatible and inside(evaluation_at, bounds(scope)):
-                candidates.setdefault(offer_id, []).append(candidate["id"])
-            continue
-        for row in rows:
-            event = event_read(db, row)
-            reports = effective_reports(db, event) or event.reports
-            for entry in reports:
-                report = entry.report
-                at = m.value_of(report.observed_at)
-                if (
-                    (at is None or datetime.fromisoformat(at) <= evaluation_at)
-                    and scope_problem(report.context.scope, context.scope) != "different_context"
-                    and scope_membership(scope, event.event_id, report) != "no"
-                ):
-                    candidates.setdefault(offer_id, []).append(candidate["id"])
-                    break
-            else:
+        if isinstance(scope, VariantInterval):
+            requested_variant = m.value_of(context.scope.variant_scope)
+            compatible = not isinstance(requested_variant, m.ScopeExact) or requested_variant.key == scope.variant_signature.key
+            if not compatible:
                 continue
-            break
+            if inside(evaluation_at, bounds(scope)):
+                candidates.setdefault(offer_id, []).append(candidate["id"])
+                continue
+        rows = select_rows(db, "SELECT * FROM observation_event", offer_id=offer_id)
+        if any(candidate_event_applies(db, row, scope, context, evaluation_at) for row in rows):
+            candidates.setdefault(offer_id, []).append(candidate["id"])
     return candidates
 
 
@@ -396,7 +398,10 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
             m.value_of(body.external_max_age_seconds), group, own_ti, own_identity_unresolved,
         )
         basis.candidate_ids = [record_id for offer_id in group.offer_ids for record_id in candidate_links.get(offer_id, [])]
-        if basis.candidate_ids and not events:
+        if basis.candidate_ids and all(
+            item.code in {"no_collected_evidence", "future_observation", "different_context"}
+            for item in basis.reasons
+        ) and basis.event_id is None:
             basis.reasons = [item for item in basis.reasons if item.code != "no_collected_evidence"]
             basis.reasons.append(reason("identity_unconfirmed", "offer", *group.offer_ids, *basis.candidate_ids))
         assessments.append(basis)
