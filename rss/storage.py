@@ -1,15 +1,11 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 import sqlite3
 
 SCHEMA_VERSION = 1
 DATABASE_NAME = "rss.sqlite3"
-REQUIRED_TABLES = frozenset({
-    "metadata", "product", "trade_item", "catalog_change", "assortment_position",
-    "external_item", "offer", "observation_event", "observation_report",
-    "identity_decision", "decision_event",
-})
 
 
 class StorageConfigurationError(Exception):
@@ -84,21 +80,29 @@ def advance_revision(db: sqlite3.Connection) -> int:
     ).fetchone()[0]
 
 
+@cache
+def initial_migration_statements() -> tuple[str, ...]:
+    migration = Path(__file__).with_name("migrations") / "001_initial.sql"
+    statements = []
+    statement = ""
+    for line in migration.read_text(encoding="utf-8").splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            statements.append(statement.strip())
+            statement = ""
+    if statement.strip():
+        raise StorageConfigurationError("The migration is incomplete.")
+    return tuple(statements)
+
+
 def migrate(db_path: Path) -> None:
     with connection(db_path, initialize=True) as db, transaction(db, write=True):
         version = schema_version(db)
         if version == 0:
             if db.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
                 raise StorageConfigurationError("The unversioned database already contains objects.")
-            migration = Path(__file__).with_name("migrations") / "001_initial.sql"
-            statement = ""
-            for line in migration.read_text(encoding="utf-8").splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    db.execute(statement)
-                    statement = ""
-            if statement.strip():
-                raise StorageConfigurationError("The migration is incomplete.")
+            for statement in initial_migration_statements():
+                db.execute(statement)
             db.execute("PRAGMA user_version = 1")
         verify_schema(db)
     with connection(db_path) as db:
@@ -109,9 +113,17 @@ def migrate(db_path: Path) -> None:
 def verify_schema(db: sqlite3.Connection) -> None:
     if schema_version(db) != SCHEMA_VERSION:
         raise StorageConfigurationError("Unsupported database schema version. Run the migration first.")
-    tables = {row["name"] for row in db.execute("SELECT name FROM sqlite_schema WHERE type = 'table'")}
-    if not REQUIRED_TABLES.issubset(tables):
-        raise StorageConfigurationError("The database schema is incomplete.")
+    # SQLite stores the canonical CREATE statements without the terminal semicolon.
+    # Compare against the migration itself so that required columns and constraints
+    # have a single source of truth.
+    expected = {
+        statement.removesuffix(";")
+        for statement in initial_migration_statements()
+        if statement.startswith("CREATE ")
+    }
+    actual = {row["sql"] for row in db.execute("SELECT sql FROM sqlite_schema")}
+    if not expected or not expected.issubset(actual):
+        raise StorageConfigurationError("The database schema is incomplete or differs from the migration.")
     revision(db)
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise StorageConfigurationError("The database fails the foreign key check.")

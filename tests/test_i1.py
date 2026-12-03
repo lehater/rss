@@ -29,9 +29,13 @@ def test_a02_positive_http_path_and_schema_replay(database):
         assert evaluate(client, payload, revision) == expected
 
 
-def test_incomplete_database_cannot_start_even_with_current_version(database):
+@pytest.mark.parametrize("damage", [
+    "DROP TABLE observation_report",
+    "ALTER TABLE observation_report DROP COLUMN payload",
+])
+def test_incomplete_database_cannot_start_even_with_current_version(database, damage):
     with connection(database) as db, transaction(db, write=True):
-        db.execute("DROP TABLE observation_report")
+        db.execute(damage)
 
     with pytest.raises(StorageConfigurationError, match="schema is incomplete"):
         with TestClient(create_app(database)):
