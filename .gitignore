@@ -1,0 +1,6 @@
+# Local secrets and private working data (keep outside Git where possible).
+.env
+.env.*
+!.env.example
+/private/
+/local-data/
