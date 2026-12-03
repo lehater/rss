@@ -44,3 +44,7 @@ Roadmap задаёт порядок формирования инженерны�
 [SEBoK — Systems Engineering and Management](https://sebokwiki.org/wiki/Systems_Engineering_and_Management) задаёт методологическую основу жизненного цикла. [Guidelines for the Selection and Tailoring of Processes](https://sebokwiki.org/wiki/Guidelines_for_the_Selection_and_Tailoring_of_Processes) обосновывает адаптацию процессов к масштабу и риску.
 
 Roadmap и цикл вертикального среза — локальная адаптация для RSS, а не обязательная последовательность SEBoK или заявление о соответствии стандарту.
+
+## Проектирование harness
+
+[Рабочие материалы проектирования Engineering Harness](harness-design.md) — контекст для задач развития harness; не дополнительные обязательные инструкции для продуктовых задач.
