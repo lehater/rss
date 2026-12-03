@@ -1,6 +1,6 @@
 # RSS — Product Vision v0.1
 
-Статус: PROPOSED.
+Статус: ACCEPTED.
 
 ## Контекст и назначение
 
