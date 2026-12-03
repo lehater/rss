@@ -1,6 +1,6 @@
 # Artifact Contract — Product Capability Model v0.1
 
-**Статус — PROPOSED.** Предложение по [#41](https://github.com/lehater/rss/issues/41) в рамках [#30](https://github.com/lehater/rss/issues/30).
+**Статус — ACCEPTED.** Методологическая достаточность и [нативная проверка skill](https://github.com/lehater/rss/pull/51#issuecomment-7375649282) приняты; практическую эффективность оценивать на реальных продуктовых работах. Результат по [#41](https://github.com/lehater/rss/issues/41) в рамках [#30](https://github.com/lehater/rss/issues/30).
 
 ## Ожидаемый результат
 
