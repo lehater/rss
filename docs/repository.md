@@ -9,6 +9,7 @@
 | Краткое представление и текущая стадия | Корневой README.md |
 | Видение продукта | [product-vision.md](product-vision.md) |
 | Потребности заинтересованных сторон | [stakeholder-needs.md](stakeholder-needs.md) |
+| Границы первого пилота | [solution-scope.md](solution-scope.md) |
 | Маршрутизация инструкций агенту | Корневой AGENTS.md |
 | Инженерный подход | [engineering.md](engineering.md) |
 | Правила работы и жизненного цикла документации | Этот документ |
