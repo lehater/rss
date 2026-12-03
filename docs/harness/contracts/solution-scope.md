@@ -1,6 +1,6 @@
 # Artifact Contract — Solution Scope
 
-**Статус — PROPOSED.**
+**Статус — ACCEPTED.** Контракт принят по [Issue #9](https://github.com/lehater/rss/issues/9) и [PR #16](https://github.com/lehater/rss/pull/16).
 
 ## Ожидаемый результат
 

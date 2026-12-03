@@ -18,7 +18,7 @@
 | **Solution Scope** | Фиксирует выбранный объём решения или среза: какие потребности и возможности покрываем, в какой мере и где заканчивается обещание продукта. | Product Vision ограничивает направление, Stakeholder Needs обосновывают выбор. При наличии Product Capability Model объём ссылается на выбранные возможности. |
 | **Business Capability Map** (условно) | Показывает, что умеет или должно уметь предприятие. Применяется при анализе организационных изменений или вклада нескольких продуктов. | Цели и сведения о деятельности предприятия определяют охват. Потребности сторон уточняют, где требуется изменение, если карта используется для этой цели. |
 
-Предлагаемые контракты по [Issue #9](https://github.com/lehater/rss/issues/9) — [Stakeholder Needs](contracts/stakeholder-needs.md) и [Solution Scope](contracts/solution-scope.md). [Основания и проверка применимости на RSS](../harness-design.md#материалы-к-artifact-contracts) находятся в материалах проектирования Harness.
+Принятые контракты по [Issue #9](https://github.com/lehater/rss/issues/9) — [Stakeholder Needs](contracts/stakeholder-needs.md) и [Solution Scope](contracts/solution-scope.md). [Основания и проверка применимости на RSS](../harness-design.md#материалы-к-artifact-contracts) находятся в материалах проектирования Harness.
 
 ## System Analysis
 
