@@ -9,3 +9,11 @@
 !rss/swagger_ui/swagger-ui-bundle.js
 !rss/swagger_ui/swagger-ui-bundle.js.LICENSE.txt
 !rss/swagger_ui/swagger-ui.css
+!frontend/.npmrc
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/index.html
+!frontend/vite.config.ts
+!frontend/tsconfig.json
+!frontend/public/rss.svg
+!frontend/src/**

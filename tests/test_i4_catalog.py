@@ -17,7 +17,7 @@ from tests.scenario_i4 import (
 def scenario(tmp_path):
     database = tmp_path / "synthetic.sqlite3"
     migrate(database)
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         world = Baseline(client)
         world.add_position("A09")
         world.add_offer("A09", "11")

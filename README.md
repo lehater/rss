@@ -16,7 +16,7 @@ Backend первого среза [#21](https://github.com/lehater/rss/issues/21
 
 [Frontend Concept v0.1](docs/frontend-concept.md) — согласованные принципы компоновки и взаимодействия пользовательского интерфейса.
 
-[Frontend Architecture v0.1](docs/frontend-architecture.md) — ACCEPTED: архитектура frontend, инженерные практики и объём первого пользовательского инкремента (#21); реализация предстоит.
+[Frontend Architecture v0.1](docs/frontend-architecture.md) — ACCEPTED: архитектура frontend, инженерные практики и объём пользовательского интерфейса (#21). F1 ([#70](https://github.com/lehater/rss/issues/70)) охватывает внешние предложения, наблюдения и их исправление.
 
 ## Как начать работу
 
@@ -25,7 +25,7 @@ Backend первого среза [#21](https://github.com/lehater/rss/issues/21
 - [Конфиденциальность](docs/privacy.md) — границы допустимых данных и безопасные проверки.
 - [AGENTS.md](AGENTS.md) — точка входа для инструментов агентной разработки.
 
-## Запуск API в Docker Compose
+## Запуск в Docker Compose
 
 Нужны локальный Docker Engine 28 или новее, плагин `docker compose` с поддержкой `up --wait` и GNU Make. Проверено на Linux x86_64 с Docker Engine 29.10.0 и Compose 5.8.0. Выполните из корня репозитория.
 
@@ -38,7 +38,9 @@ make logs
 make down
 ```
 
-`make up` собирает образ, запускает миграции и ждёт успешного HTTP healthcheck. При ошибке запуска проверьте `make status` и `make logs`. Для первой сборки нужны доступ к Docker Hub и PyPI. При работе приложения внешние соединения не требуются.
+`make up` собирает SPA и backend в одном образе, запускает миграции и ждёт успешного HTTP healthcheck. При ошибке запуска проверьте `make status` и `make logs`. Для первой сборки нужны Docker Hub, PyPI и npm. При работе приложения внешние соединения не требуются.
+
+Откройте [RSS](http://127.0.0.1:8000/ui/) для работы с внешними предложениями. Один и тот же сервис отдаёт SPA, API и Swagger. Разрешены HTTP Host `127.0.0.1`, `localhost` и `[::1]`. Запись из браузера допускается только с того же origin. Используйте сервис в доверенной локальной среде.
 
 Откройте [Swagger UI](http://127.0.0.1:8000/docs), разверните `GET /api/v1/health` и нажмите **Try it out**, затем **Execute**. Swagger UI получает схему из `/openapi.json` и выполняет запросы к локальному RSS. ReDoc (`/redoc`) отключён.
 
@@ -90,6 +92,33 @@ curl -fsS http://127.0.0.1:8000/openapi.json
 Для обычного перезапуска остановите процесс и снова выполните `serve` с тем же каталогом. База `rss.sqlite3` лежит в указанном каталоге вне рабочего дерева. Используйте исключительно синтетические данные.
 
 Для обновления остановите сервер и запустите `migrate` с существующим каталогом. Перед первой миграцией существующей схемы сохраняется SQLite-копия `rss.sqlite3.v<версия>-*.backup` в том же каталоге с правами `0600`. Каждая миграция выполняется одной транзакцией с проверкой определений схемы и FK. Текущая версия схемы — 7. Схема 6 относится к принятому I4, схема 4 — к I2 и I3. WAL позволяет читателю удерживать согласованный снимок, пока другое соединение коммитит запись. Предпосылки — локальная файловая система и один процесс приложения.
+
+### SPA без Docker
+
+Перед запуском Python-сервиса соберите SPA из того же checkout. Закреплены Node.js 26.13.1 и npm 11.20.0.
+
+```bash
+npm --prefix frontend ci
+make frontend-build
+```
+
+Сборка создаёт `rss/ui_dist`. Запустите Python-сервис и откройте [RSS](http://127.0.0.1:8000/ui/). Checkout без сборки продолжает обслуживать API и Swagger, а `/ui/` возвращает 404 с сообщением о сборке. Версии пакетов зафиксированы в [package-lock.json](frontend/package-lock.json), лицензии поставляемого JS включены в [лицензионный файл SPA](http://127.0.0.1:8000/ui/licenses.md).
+
+## Проверка frontend
+
+Выполните из корня репозитория в том же Python-окружении с `requirements-test.txt`. Playwright запускает отдельные временные синтетические экземпляры.
+
+```bash
+npm --prefix frontend ci
+make frontend-check
+make test
+npm --prefix frontend exec -- playwright install chromium
+RSS_TEST_PYTHON="$PWD/.venv/bin/python" npm --prefix frontend run test:browser
+```
+
+Если в Linux отсутствуют системные библиотеки Chromium, установите их штатной командой Playwright `npm --prefix frontend exec -- playwright install --with-deps chromium`.
+
+`make frontend-check` проверяет типы по фактической схеме Python, TypeScript, React Hooks, границы FSD, транспорт и production-сборку. После согласованного изменения API выполните `npm --prefix frontend run schema:generate` в активированном Python-окружении и включите полученный diff в PR. Генератор получает схему из приложения без открытия базы. Сборка не обращается к API или базе.
 
 ## Воспроизведение контрольной точки I1
 

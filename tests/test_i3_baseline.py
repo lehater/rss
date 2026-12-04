@@ -16,7 +16,7 @@ def database(tmp_path):
 
 
 def test_v01_canonical_ten_position_baseline(database):
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         world, ordinary = run_scenario(client)
         [a03] = [row for row in ordinary["positions"] if row["position_id"] == world.positions["A03"]["position_id"]]
         conditional = {**a03["context"], "price_mode": known("conditional")}
@@ -29,7 +29,7 @@ def test_v01_canonical_ten_position_baseline(database):
 
 
 def test_v01_evaluation_keeps_one_snapshot_across_position_reads(database, monkeypatch):
-    with TestClient(create_app(database)) as client, TestClient(create_app(database)) as writer:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client, TestClient(create_app(database), base_url="http://127.0.0.1") as writer:
         world = seed_baseline(client)
         expected = world.evaluate()
         before = world.revision

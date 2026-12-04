@@ -241,7 +241,7 @@ def test_card_conflict_follows_proven_same_offer_group(scenario):
 def client(tmp_path):
     database = tmp_path / "synthetic-identity-http.sqlite3"
     migrate(database)
-    with TestClient(create_app(database)) as http:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as http:
         yield http
 
 
