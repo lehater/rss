@@ -145,7 +145,7 @@ def event_read(db: Connection, row: Row) -> m.EventRead:
 
 
 def register_observation(db: Connection, body: m.ObservationInput) -> m.ObservationWrite:
-    from .catalog_i2 import position_state
+    from .catalog_corrections import require_active_position
     from .identity import observation_identity_issues
     from .observation_resolutions import effective_reports, reports_agree
 
@@ -153,8 +153,8 @@ def register_observation(db: Connection, body: m.ObservationInput) -> m.Observat
     position_id = body.subject.id if body.subject.kind == "position" else None
     subject_table = "offer" if offer_id is not None else "assortment_position"
     require_row(db, subject_table, body.subject.id)
-    if position_id is not None and position_state(db, position_id)[0] == "retired":
-        raise CommandError(409, "position_retired", "The position is retired.", position_id=position_id)
+    if position_id is not None:
+        require_active_position(db, position_id)
     if body.event_id is not None:
         event = require_row(db, "observation_event", body.event_id)
         if event_subject(event) != body.subject:
@@ -193,14 +193,23 @@ def register_observation(db: Connection, body: m.ObservationInput) -> m.Observat
     return m.ObservationWrite(event_id=event_id, report_id=report_id, outcome="updated" if prior else "new")
 
 
-def product_read(row: Row) -> m.ProductRead:
+def product_read(db: Connection, row: Row) -> m.ProductRead:
+    from .catalog_corrections import surviving_product
+
+    duplicate = surviving_product(db, row["id"])
+    correction = db.execute(
+        "SELECT cc.evidence FROM product_correction AS pc JOIN catalog_correction AS cc ON cc.id = pc.correction_id"
+        " WHERE pc.product_id = ? AND pc.after_properties IS NOT NULL ORDER BY pc.rowid DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
     return m.ProductRead(
         product_id=row["id"],
         profile_id=row["profile_id"],
         profile_version=row["profile_version"],
         properties=m.FastenerProperties.model_validate_json(row["verified_properties"]),
-        evidence=decode_evidence(row["evidence"]),
-        status="active",
+        evidence=decode_evidence((correction or row)["evidence"]),
+        status="retired" if duplicate else "active",
+        duplicate_of=duplicate["surviving_product_id"] if duplicate else None,
         created_at=row["created_at"],
     )
 
@@ -215,7 +224,9 @@ def trade_item_read(db: Connection, row: Row) -> m.TradeItemRead:
         action=change["action"], evidence=decode_evidence(change["evidence"]), actor=change["actor"],
         recorded_at=change["recorded_at"],
     )
+    duplicate = db.execute("SELECT surviving_ti_id FROM trade_item_duplicate WHERE ti_id = ?", (row["id"],)).fetchone()
     return m.TradeItemRead(
+        duplicate_of=duplicate["surviving_ti_id"] if duplicate else None,
         ti_id=row["id"], product_id=row["product_id"], status=trade_item_status(db, row["id"]),
         admission=admission, **form.model_dump(exclude={"identifiers"}),
         identifiers=current_identifiers(db, row["id"]),
@@ -224,6 +235,7 @@ def trade_item_read(db: Connection, row: Row) -> m.TradeItemRead:
 
 def admit(db: Connection, body: m.AdmissionInput) -> m.AdmissionWrite:
     from .catalog_i2 import require_active_trade_item
+    from .catalog_corrections import require_active_product
 
     expect_revision(db, body.expected_revision)
     match body.choice:
@@ -239,7 +251,7 @@ def admit(db: Connection, body: m.AdmissionInput) -> m.AdmissionWrite:
         case "new_ti":
             if body.product_id is None or body.trade_item is None or any((body.ti_id, body.product)):
                 raise CommandError(422, "invalid_admission", "Provide the product ID and trade item specification.")
-            product_id = require_row(db, "product", body.product_id)["id"]
+            product_id = require_active_product(db, body.product_id)["id"]
 
     ti_id = add_trade_item(db, product_id, body.trade_item)
     db.execute(
@@ -249,8 +261,7 @@ def admit(db: Connection, body: m.AdmissionInput) -> m.AdmissionWrite:
     return m.AdmissionWrite(product_id=product_id, ti_id=ti_id, outcome="new")
 
 
-def add_product(db: Connection, spec: m.ProductSpec) -> str:
-    props = spec.properties
+def verified_product_keys(props: m.FastenerProperties) -> tuple[str, str]:
     length = m.value_of(props.length_mm)
     diameter = m.value_of(props.diameter_mm)
     if (
@@ -259,8 +270,12 @@ def add_product(db: Connection, spec: m.ProductSpec) -> str:
         or Fraction(diameter) <= 0
     ):
         raise CommandError(409, "product_properties_incomplete", "Complete verified fastener properties are required.")
-    manufacturer = m.value_of(props.manufacturer)
-    mpn = m.value_of(props.mpn)
+    return m.value_of(props.manufacturer), m.value_of(props.mpn)
+
+
+def add_product(db: Connection, spec: m.ProductSpec) -> str:
+    props = spec.properties
+    manufacturer, mpn = verified_product_keys(props)
     existing = db.execute(
         "SELECT id FROM product WHERE manufacturer = ? AND mpn = ?", (manufacturer, mpn),
     ).fetchone()
@@ -279,9 +294,7 @@ def add_product(db: Connection, spec: m.ProductSpec) -> str:
     return product_id
 
 
-def add_trade_item(db: Connection, product_id: str, spec: m.TradeItemSpec) -> str:
-    from .catalog_i2 import add_identifiers, validate_identifiers
-
+def verified_form_keys(spec: m.TradeItemSpec) -> tuple[str, str, str]:
     quantity = m.value_of(spec.content_quantity)
     unit = m.value_of(spec.unit)
     package = m.value_of(spec.package_form)
@@ -295,7 +308,13 @@ def add_trade_item(db: Connection, product_id: str, spec: m.TradeItemSpec) -> st
         raise CommandError(
             409, "trade_item_form_incomplete", "Provide a verified single item or homogeneous pack in pieces.",
         )
-    canonical_quantity = str(Fraction(quantity).numerator)
+    return str(Fraction(quantity).numerator), unit, package
+
+
+def add_trade_item(db: Connection, product_id: str, spec: m.TradeItemSpec) -> str:
+    from .catalog_i2 import add_identifiers, validate_identifiers
+
+    canonical_quantity, unit, package = verified_form_keys(spec)
     existing = db.execute(
         "SELECT id FROM trade_item WHERE product_id = ? AND content_quantity = ? AND unit = ? AND package_form = ?",
         (product_id, canonical_quantity, unit, package),
@@ -313,13 +332,16 @@ def add_trade_item(db: Connection, product_id: str, spec: m.TradeItemSpec) -> st
 
 
 def position_read(db: Connection, row: Row) -> m.PositionRead:
-    from .catalog_i2 import latest_position_decision
+    from .catalog_i2 import position_decision
+    from .catalog_corrections import current_position
 
-    latest = latest_position_decision(db, row["id"])
+    correction = current_position(db, row["id"])
+    latest = position_decision(db, row["id"], correction)
     decision = latest if latest is not None else row
     return m.PositionRead(
         position_id=row["id"],
-        ti_id=row["ti_id"],
+        ti_id=correction["ti_id"] if correction is not None else row["ti_id"],
+        duplicate_of=correction["duplicate_of"] if correction is not None else None,
         sku=row["sku"],
         state=latest["state"] if latest is not None else "active",
         identity_state=latest["identity_state"] if latest is not None else "confirmed",
@@ -332,12 +354,16 @@ def position_read(db: Connection, row: Row) -> m.PositionRead:
 
 def include_position(db: Connection, body: m.AssortmentInput) -> m.AssortmentWrite:
     from .catalog_i2 import require_active_trade_item
+    from .catalog_corrections import positions_for_ti
 
     expect_revision(db, body.expected_revision)
     require_active_trade_item(db, body.ti_id)
     existing = db.execute(
         "SELECT id FROM assortment_position WHERE ti_id = ? OR sku = ?", (body.ti_id, body.sku),
     ).fetchone()
+    current_positions = positions_for_ti(db, body.ti_id)
+    if existing is None and current_positions:
+        existing = current_positions[0]
     if existing is not None:
         raise CommandError(
             409, "position_exists", "Review the existing assortment position before inclusion.",

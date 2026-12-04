@@ -12,6 +12,9 @@ from starlette.exceptions import HTTPException
 from . import models as m
 from . import records as r
 from . import catalog_i2 as c
+from . import catalog_corrections as cc
+from . import event_links as e
+from . import history
 from . import identity
 from . import identity_models as i
 from . import observation_resolutions as o
@@ -48,9 +51,7 @@ candidate_scope_type = TypeAdapter(i.DecisionScope)
 
 
 def register_candidate(db, body: CandidateInput) -> CandidateWrite:
-    r.require_row(db, "assortment_position", body.position_id)
-    if c.position_state(db, body.position_id)[0] == "retired":
-        raise r.CommandError(409, "position_retired", "The position is retired.", position_id=body.position_id)
+    cc.require_active_position(db, body.position_id)
     subject = i.Subject(kind="offer", id=body.offer_id)
     identity.require_subject(db, subject)
     identity.verify_scope(db, subject, body.scope)
@@ -88,7 +89,7 @@ def create_app(db_path: Path) -> FastAPI:
 
     app = FastAPI(
         title="RSS",
-        version="0.1.0-i2",
+        version="0.1.0-i4",
         docs_url=None,
         redoc_url=None,
         redirect_slashes=False,
@@ -237,9 +238,24 @@ def create_app(db_path: Path) -> FastAPI:
     def post_catalog_candidates(body: c.CatalogCandidatesInput):
         return read(lambda db: c.catalog_candidates(db, body))
 
-    @router.post("/corrections/catalog", status_code=201, response_model=m.Response[c.IdentifierCorrectionWrite])
-    def post_catalog_correction(body: c.IdentifierCorrectionInput, response: Response):
-        return write(c.correct_identifier, body, response)
+    @router.post("/corrections/catalog", status_code=201,
+                 response_model=m.Response[c.IdentifierCorrectionWrite | cc.CorrectionWrite | e.EventLinkWrite])
+    def post_catalog_correction(
+        body: c.IdentifierCorrectionInput | cc.CorrectPropertiesInput | cc.RetireDuplicateInput
+        | cc.PositionDuplicateInput | cc.RelinkPositionInput | cc.ResolvePositionInput | e.LinkSameEventInput,
+        response: Response,
+    ):
+        if isinstance(body, c.IdentifierCorrectionInput):
+            operation = c.correct_identifier
+        elif isinstance(body, e.LinkSameEventInput):
+            operation = e.link_same_event
+        else:
+            operation = cc.correct_catalog
+        return write(operation, body, response)
+
+    @router.get("/history", response_model=m.Response[history.HistoryRead])
+    def get_history(entity_type: history.EntityType, id: m.ID):
+        return read(lambda db: history.read_history(db, entity_type, id))
 
     @router.post("/catalog/trade-items/{ti_id}/retirement", status_code=201,
                  response_model=m.Response[c.TradeItemRetirementWrite])
@@ -261,7 +277,7 @@ def create_app(db_path: Path) -> FastAPI:
                 if not products:
                     raise r.CommandError(404, "record_not_found", "The requested record does not exist.")
             return m.CatalogRead(
-                products=[r.product_read(row) for row in products],
+                products=[r.product_read(db, row) for row in products],
                 trade_items=[r.trade_item_read(db, row) for row in trade_items],
             )
 

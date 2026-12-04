@@ -9,6 +9,7 @@ from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from rss.storage import SCHEMA_VERSION
 from scripts.check_i1 import serve
 from tests.scenario_i1 import evaluate, run_scenario
 from tests.scenario_i2 import BEFORE_CHANGE, CHANGE, cost, standalone_and_change
@@ -59,14 +60,14 @@ def check_upgrade(i1_checkout):
         [backup] = data_dir.glob("*.backup")
         assert backup.stat().st_mode & 0o777 == 0o600
         assert stored_ids_and_payloads(backup, 1) == old_rows
-        assert stored_ids_and_payloads(data_dir / "rss.sqlite3", 4) == old_rows
+        assert stored_ids_and_payloads(data_dir / "rss.sqlite3", SCHEMA_VERSION) == old_rows
         with serve(data_dir) as client:
             result = evaluate(client, payload, revision)
             for field in ("own_cost", "reference", "delta_pct", "significant", "eligible_offer_count"):
                 assert result[field] == expected[field], field
             [external] = result["offer_assessments"]
             assert external["identity_decision_ids"] == expected["offer_assessments"][0]["identity_decision_ids"]
-    print("I1 → I2: versioned migration, mode-0600 backup, raw reports and IDs, revision=8, A02 result preserved")
+    print(f"I1 upgrade to schema {SCHEMA_VERSION}: mode-0600 backup, raw reports and IDs, revision=8, A02 result preserved")
 
 
 if __name__ == "__main__":

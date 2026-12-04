@@ -10,6 +10,8 @@ MIGRATIONS = (
     "002_identity.sql",
     "003_catalog_relations.sql",
     "004_observations.sql",
+    "005_catalog_corrections.sql",
+    "006_same_event.sql",
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 DATABASE_NAME = "rss.sqlite3"

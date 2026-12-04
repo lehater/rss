@@ -238,11 +238,13 @@ def retire_trade_item(
     retired = db.execute("SELECT id FROM trade_item_retirement WHERE ti_id = ?", (ti_id,)).fetchone()
     if retired is not None:
         return TradeItemRetirementWrite(retirement_id=retired["id"], ti_id=ti_id, outcome="repeated")
-    position = db.execute("SELECT id FROM assortment_position WHERE ti_id = ?", (ti_id,)).fetchone()
-    if position is not None and position_state(db, position["id"])[0] == "active":
+    from .catalog_corrections import active_positions
+
+    positions = active_positions(db, ti_id)
+    if positions:
         raise r.CommandError(
             409, "active_assortment_position", "Retire the assortment position before retiring its trade item.",
-            position_id=position["id"],
+            position_id=positions[0]["id"],
         )
     retirement_id = r.new_id()
     db.execute(
@@ -259,17 +261,34 @@ def latest_position_decision(db: Connection, position_id: str) -> Row | None:
     ).fetchone()
 
 
-def position_state(db: Connection, position_id: str) -> tuple[TradeItemStatus, PositionIdentity]:
+def position_decision(db: Connection, position_id: str, correction: Row | None) -> Row | None:
     latest = latest_position_decision(db, position_id)
+    if correction is not None and (latest is None or latest["sequence"] <= correction["assortment_sequence"]):
+        return db.execute(
+            "SELECT p.state, p.identity_state, cc.evidence, cc.reason, cc.actor, cc.recorded_at AS decided_at"
+            " FROM position_correction AS p JOIN catalog_correction AS cc ON cc.id = p.correction_id"
+            " WHERE p.sequence = ?", (correction["sequence"],),
+        ).fetchone()
+    return latest
+
+
+def position_state(db: Connection, position_id: str) -> tuple[TradeItemStatus, PositionIdentity]:
+    from .catalog_corrections import current_position
+
+    latest = position_decision(db, position_id, current_position(db, position_id))
     return (latest["state"], latest["identity_state"]) if latest is not None else ("active", "confirmed")
 
 
 def change_position(db: Connection, body: AssortmentChangeInput) -> PositionChangeWrite:
     r.expect_revision(db, body.expected_revision)
+    from .catalog_corrections import position_group
+
     r.require_row(db, "assortment_position", body.position_id)
     state, identity = position_state(db, body.position_id)
     if state == "retired" and body.action == "dispute_identity":
         raise r.CommandError(409, "position_retired", "The assortment position is retired.", position_id=body.position_id)
+    if state == "active" and body.action == "retire" and len(position_group(db, body.position_id)) > 1:
+        raise r.CommandError(409, "position_group_requires_survivor", "An established position group requires an active survivor.")
     requested = ("retired", identity) if body.action == "retire" else (state, "disputed")
     outcome = "repeated" if requested == (state, identity) else "new"
     if outcome == "new":
@@ -315,7 +334,7 @@ def catalog_candidates(db: Connection, body: CatalogCandidatesInput) -> CatalogC
 
     product_matches = set()
     product_comparisons = {}
-    products = [r.product_read(row) for row in r.select_rows(db, "SELECT * FROM product")]
+    products = [r.product_read(db, row) for row in r.select_rows(db, "SELECT * FROM product")]
     if body.product is not None:
         for product in products:
             comparisons = compare_properties(

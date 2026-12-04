@@ -11,6 +11,7 @@ from pydantic import TypeAdapter
 from . import catalog_i2 as catalog
 from . import identity_models as i
 from . import models as m
+from .event_links import event_ids as linked_event_ids
 from .records import (
     CommandError,
     decode_evidence,
@@ -138,7 +139,7 @@ def interval_intersection(left: Bound, right: Bound) -> Bound | None:
 
 def scope_membership(
     scope: i.EventScope | i.VariantInterval | i.FullMask | i.UnknownScope,
-    event_id: str,
+    event_id: str | tuple[str, ...],
     report: m.ObservationReport,
 ) -> Membership:
     if isinstance(scope, i.FullMask):
@@ -146,7 +147,8 @@ def scope_membership(
     if isinstance(scope, i.UnknownScope):
         return "unknown"
     if isinstance(scope, i.EventScope):
-        return "yes" if event_id in scope.event_ids else "no"
+        members = (event_id,) if isinstance(event_id, str) else event_id
+        return "yes" if any(member in scope.event_ids for member in members) else "no"
     instant = event_time(report)
     key = variant_key(report)
     if instant is not None and not inside(instant, bounds(scope)):
@@ -158,7 +160,7 @@ def scope_membership(
 
 def event_membership(db: Connection, scope, event: Row) -> Membership:
     if isinstance(scope, i.EventScope):
-        return "yes" if event["id"] in scope.event_ids else "no"
+        return "yes" if any(member in scope.event_ids for member in linked_event_ids(db, event["id"])) else "no"
     if isinstance(scope, i.FullMask):
         return "yes"
     answers = {
@@ -167,11 +169,11 @@ def event_membership(db: Connection, scope, event: Row) -> Membership:
     return answers.pop() if len(answers) == 1 else "unknown"
 
 
-def remaining(scope, masks, event_id: str, report: m.ObservationReport) -> Membership:
-    applies = scope_membership(scope, event_id, report)
+def remaining(scope, masks, event_ids: tuple[str, ...], report: m.ObservationReport) -> Membership:
+    applies = scope_membership(scope, event_ids, report)
     if applies == "no":
         return "no"
-    memberships = {scope_membership(mask, event_id, report) for mask in masks}
+    memberships = {scope_membership(mask, event_ids, report) for mask in masks}
     if "yes" in memberships:
         return "no"
     return "unknown" if "unknown" in memberships else applies
@@ -344,7 +346,7 @@ def decision_states_conflict(new: i.IdentityInput, old: i.IdentityRead) -> bool:
 
 def master(db: Connection, ti_id: str) -> tuple[m.ProductRead, m.TradeItemRead]:
     ti = trade_item_read(db, require_row(db, "trade_item", ti_id))
-    return product_read(require_row(db, "product", ti.product_id)), ti
+    return product_read(db, require_row(db, "product", ti.product_id)), ti
 
 
 def property_value(properties, name: str):
@@ -470,9 +472,10 @@ def report_masks(db: Connection, report_id: str) -> list[tuple[str, i.ScopeMask]
 
 
 def external_active_at(db: Connection, subject: i.Subject, event: Row, report: m.ObservationReport):
+    members = linked_event_ids(db, event["id"])
     for record in list_external_identity(db, subject=subject).reports:
         masks = report_masks(db, record.report_id)
-        applies = remaining(record.report.scope, [mask for _, mask in masks], event["id"], report)
+        applies = remaining(record.report.scope, [mask for _, mask in masks], members, report)
         if applies != "no":
             yield record, applies
 
@@ -495,11 +498,11 @@ def decisions_for_subjects(db: Connection, subjects: Sequence[i.Subject]):
 
 
 def remaining_decisions(
-    decisions: Iterable[i.IdentityRead], event_id: str, report: m.ObservationReport,
+    decisions: Iterable[i.IdentityRead], event_ids: tuple[str, ...], report: m.ObservationReport,
 ):
     for decision in decisions:
         applies = remaining(
-            decision.scope, [entry.mask for entry in decision.replaced_by], event_id, report,
+            decision.scope, [entry.mask for entry in decision.replaced_by], event_ids, report,
         )
         if applies != "no":
             yield decision, applies
@@ -787,7 +790,8 @@ def check_variant_change(db: Connection, subject: i.Subject, change: i.VariantCh
             if any(
                 decision.state == "confirmed" and applies == "yes"
                 for decision, applies in remaining_decisions(
-                    decisions_for_subjects(db, event_subjects(db, event)), event["id"], report.report,
+                    decisions_for_subjects(db, event_subjects(db, event)),
+                    linked_event_ids(db, event["id"]), report.report,
                 )
             ):
                 return
@@ -927,30 +931,31 @@ def resolve_identity(
     assessment = IdentityAssessment()
     subjects = event_subjects(db, event, offer_ids)
     event_id = event["id"]
+    members = linked_event_ids(db, event_id)
     assessment.variant_change_ids, assessment.reasons = continuity_reasons(
         db, event_id, report.report, evaluation_at, subjects,
     )
     decisions = list(decisions_for_subjects(db, subjects))
-    matches = list(remaining_decisions(decisions, event_id, report.report))
+    matches = list(remaining_decisions(decisions, members, report.report))
     decisive = [(d, applies) for d, applies in matches if d.state != "candidate"]
     assessment.decision_ids = sorted({
         d.decision_id for d, _ in matches
     } | {
         identifier for d in decisions
-        if scope_membership(d.scope, event_id, report.report) != "no"
+        if scope_membership(d.scope, members, report.report) != "no"
         for entry in d.replaced_by
-        if scope_membership(entry.mask, event_id, report.report) != "no"
+        if scope_membership(entry.mask, members, report.report) != "no"
         for identifier in (d.decision_id, entry.decision_id)
     })
     for subject in subjects:
         for record in list_external_identity(db, subject=subject).reports:
-            if scope_membership(record.report.scope, event_id, report.report) == "no":
+            if scope_membership(record.report.scope, members, report.report) == "no":
                 continue
             assessment.report_ids.append(record.report_id)
             assessment.resolution_ids.extend(relevant_replacement_ids(db, record.report_id))
             assessment.resolution_ids.extend(
                 resolution_id for resolution_id, mask in report_masks(db, record.report_id)
-                if scope_membership(mask, event_id, report.report) != "no"
+                if scope_membership(mask, members, report.report) != "no"
             )
     assessment.report_ids = sorted(set(assessment.report_ids))
     assessment.resolution_ids = sorted(set(assessment.resolution_ids))
@@ -1012,7 +1017,9 @@ def observation_identity_issues(db: Connection, event_id: str, report: m.Observa
         return []
     subjects = event_subjects(db, event)
     issues = []
-    for decision, _ in remaining_decisions(decisions_for_subjects(db, subjects), event_id, report):
+    for decision, _ in remaining_decisions(
+        decisions_for_subjects(db, subjects), linked_event_ids(db, event_id), report,
+    ):
         if decision.state != "confirmed":
             continue
         target = master(db, decision.ti_id)

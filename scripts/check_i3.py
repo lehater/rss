@@ -7,6 +7,7 @@ from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from rss.storage import SCHEMA_VERSION
 from scripts.check_i1 import serve
 from scripts.check_i2 import migrate, stored_ids_and_payloads
 from tests.scenario_i2 import BEFORE_CHANGE, CHANGE, cost, standalone_and_change
@@ -78,15 +79,22 @@ def check_i2_compatibility(i2_checkout):
         assert observations and decisions[1]
 
         migrate(data_dir)
-        assert not list(data_dir.glob("*.backup")), "I3 uses the same schema version as I2"
-        assert stored_ids_and_payloads(database, 4) == observations
+        backups = list(data_dir.glob("*.backup"))
+        if SCHEMA_VERSION == 4:
+            assert not backups, "I3 uses the same schema version as I2"
+        else:
+            [backup] = backups
+            assert backup.stat().st_mode & 0o777 == 0o600
+            assert stored_ids_and_payloads(backup, 4) == observations
+            assert identity_rows(backup) == decisions
+        assert stored_ids_and_payloads(database, SCHEMA_VERSION) == observations
         assert identity_rows(database) == decisions
         with serve(data_dir) as client:
             world.client = client
             assert comparison_results(world) == expected
 
-    print(f"I2 → I3: schema 4, revision {world.revision}, observations and identity decisions preserved")
-    print("I2 replay: R = 13 before c, R = 44/3 at and after c; migration created no backup")
+    print(f"I2 compatibility: schema 4 → {SCHEMA_VERSION}, revision {world.revision}, raw observations and decisions preserved")
+    print("I2 replay: R = 13 before c, R = 44/3 at and after c")
 
 
 if __name__ == "__main__":

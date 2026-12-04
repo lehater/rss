@@ -358,7 +358,8 @@ class AdmissionWrite(Model):
 
 class ProductRead(ProductSpec):
     product_id: ID
-    status: Literal["active"]
+    status: Literal["active", "retired"]
+    duplicate_of: ID | None = None
     created_at: Timestamp
 
 
@@ -376,6 +377,7 @@ class TradeItemRead(TradeItemSpec):
     ti_id: ID
     product_id: ID
     status: Literal["active", "retired"]
+    duplicate_of: ID | None = None
     admission: CatalogAdmission
 
 
@@ -386,6 +388,7 @@ class CatalogRead(Model):
 
 class PositionRead(Model):
     position_id: ID
+    duplicate_of: ID | None = None
     ti_id: ID
     sku: ID | None
     state: Literal["active", "retired"]

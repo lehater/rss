@@ -3,9 +3,10 @@ from datetime import datetime
 from sqlite3 import Connection, Row
 
 from . import models as m
+from .event_links import event_ids, subjects_equivalent
 from .observation_resolutions import effective_reports, reports_agree
 from .offer_relations import offer_groups
-from .records import event_read
+from .records import event_read, require_row
 
 
 DIMENSIONS = ("buyer_scope", "location_scope", "fulfillment_scope", "variant_scope")
@@ -66,28 +67,48 @@ def select_latest(
     selection = Selection()
     known = []
     uncertain = []
+    seen = set()
+    available_rows = {row["id"]: row for row in rows}
     for row in rows:
-        event = event_read(db, row)
-        selection.events.append(event)
-        effective = effective_reports(db, event, keep_agreeing=True)
+        if row["id"] in seen:
+            continue
+        member_ids = event_ids(db, row["id"])
+        seen.update(member_ids)
+        members = [
+            available_rows.get(member) or require_row(db, "observation_event", member)
+            for member in member_ids
+        ]
+        events = [event_read(db, member) for member in members]
+        selection.events.extend(events)
+        report_rows = {
+            report.report_id: member for member, event in zip(members, events) for report in event.reports
+        }
+        linked_unresolved = not set(member_ids).issubset(available_rows) or not subjects_equivalent(db, members)
+        effective = effective_reports(db, events[0], keep_agreeing=True)
         # An explicitly unresolved event can still affect ordering at the times originally reported.
-        conflicted = not effective or any(
+        conflicted = linked_unresolved or not effective or any(
             not reports_agree(effective[0].report, report.report) for report in effective[1:]
         )
-        reports = effective or event.reports
+        reports = effective if effective and not linked_unresolved else [
+            report for event in events for report in event.reports
+        ]
         if not conflicted:
             reports = [report for report in reports if report.report.context.scope.evidence] or reports
         for report in reports:
             problem = scope_problem(report.report.context.scope, context.scope)
             observed_at = m.value_of(report.report.observed_at)
             moment = datetime.fromisoformat(observed_at) if observed_at is not None else None
-            fact = Fact(row, report, moment, problem)
+            fact = Fact(report_rows[report.report_id], report, moment, problem)
             if moment is not None and moment > evaluation_at:
                 selection.exclusions.append(("future_observation", fact.ids))
             elif problem == "different_context":
                 selection.exclusions.append((problem, fact.ids))
-            elif conflicted or moment is None:
-                uncertain.append((fact, "event_conflict" if conflicted else "observation_time_unknown"))
+            elif linked_unresolved:
+                uncertain.append((fact, "event_link_unresolved"))
+            elif conflicted:
+                uncertain.append((fact, "event_conflict"))
+            elif moment is None:
+                uncertain.append((fact, "observation_time_unknown"))
             else:
                 known.append(fact)
 
@@ -108,7 +129,10 @@ def select_latest(
     selection.influential = latest + [fact for fact, _ in blockers]
     if blockers:
         codes = {code for _, code in blockers}
-        code = "event_conflict" if "event_conflict" in codes else "observation_time_unknown"
+        code = next(
+            priority for priority in ("event_link_unresolved", "event_conflict", "observation_time_unknown")
+            if priority in codes
+        )
         selection.blocker = (code, fact_ids(selection.influential))
     elif latest and any(not reports_agree(latest[0].report.report, fact.report.report) for fact in latest[1:]):
         selection.blocker = ("event_conflict", fact_ids(latest))

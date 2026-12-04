@@ -3,6 +3,8 @@ from fractions import Fraction
 from sqlite3 import Connection
 from statistics import median
 
+from .catalog_corrections import position_group, position_ti, require_active_position
+from .event_links import event_ids as event_link_ids, read_event_links
 from . import models as m
 from .catalog_i2 import position_state, trade_item_status
 from .eligibility import condition_satisfaction
@@ -30,6 +32,7 @@ MESSAGES = {
     "discount_not_applicable": "Evidence shows the observed discount condition is not satisfied.",
     "different_context": "The recorded acquisition scope differs from the request.",
     "event_conflict": "Conflicting reports could change the selected observation.",
+    "event_link_unresolved": "The linked events no longer have proven equivalent subjects.",
     "found_in_reported_scope": "A recorded search found an offer in at least part of the requested scope.",
     "future_observation": "The observation occurs after the evaluation moment.",
     "identifier_assignment_conflict": "The reported identifier conflicts with established identity evidence.",
@@ -206,6 +209,8 @@ def request_context_problem(context: m.PositionContext) -> str | None:
 
 def observation_basis(db: Connection, selection: Selection, group: OfferGroup | None = None) -> m.CostBasis:
     return m.CostBasis(
+        catalog_change_ids=sorted({link.change_id for event in selection.events
+                                   for link in read_event_links(db, event.event_id)}),
         offer_id=group.offer_ids[0] if group is not None else None,
         offer_ids=list(group.offer_ids) if group is not None else [],
         offer_relation_ids=list(group.relation_ids) if group is not None else [],
@@ -223,11 +228,18 @@ def set_catalog_basis(db: Connection, basis: m.CostBasis, ti: m.TradeItemRead) -
     basis.ti_id = ti.ti_id
     basis.trade_item = ti
     basis.product_id = ti.product_id
-    basis.product = product_read(require_row(db, "product", ti.product_id))
-    basis.catalog_change_ids = [
+    basis.product = product_read(db, require_row(db, "product", ti.product_id))
+    basis.catalog_change_ids += [
         row["id"] for row in db.execute(
             "SELECT id FROM catalog_change WHERE ti_id = ? OR (product_id = ? AND action = 'new_product_and_ti')"
             " ORDER BY recorded_at, id", (ti.ti_id, ti.product_id),
+        )
+    ]
+    basis.catalog_change_ids += [
+        row["correction_id"] for row in db.execute(
+            "SELECT correction_id FROM product_correction WHERE product_id = ? OR surviving_product_id = ?"
+            " UNION SELECT correction_id FROM trade_item_correction WHERE ti_id = ? OR surviving_ti_id = ?"
+            " ORDER BY correction_id", (ti.product_id, ti.product_id, ti.ti_id, ti.ti_id),
         )
     ]
 
@@ -307,6 +319,11 @@ def assess_own(
 ) -> tuple[m.CostBasis, Fraction | None, bool]:
     basis = observation_basis(db, selection)
     set_catalog_basis(db, basis, ti)
+    basis.catalog_change_ids = list(dict.fromkeys([
+        *basis.catalog_change_ids,
+        *(row["correction_id"] for row in select_rows(db, "SELECT correction_id FROM position_correction",
+                                                      position_id=context.position_id)),
+    ]))
     usable = check_selection(selection, basis, context=context, evaluation_at=evaluation_at, age_limit=age_limit)
     # Cost and identity are independent: an uncertain price alone may leave a valid external comparison.
     identity_reasons = []
@@ -322,7 +339,7 @@ def assess_own(
         identity_state != "confirmed" or bool(identity_reasons) or trade_item_status(db, ti.ti_id) != "active"
     )
     if identity_unresolved:
-        basis.reasons.append(reason("own_identity_unresolved", "position", context.position_id, *position_decision_ids))
+        basis.reasons.append(reason("own_identity_unresolved", "position", context.position_id, *position_decision_ids, *basis.catalog_change_ids))
     cost = set_cost(basis, selection, context, ti, evaluation_at) if usable and not identity_unresolved else None
     return basis, cost, identity_unresolved
 
@@ -388,7 +405,7 @@ def candidate_event_applies(db, row, scope, context, evaluation_at) -> bool:
         if (
             (at is None or datetime.fromisoformat(at) <= evaluation_at)
             and scope_problem(report.context.scope, context.scope) != "different_context"
-            and scope_membership(scope, event.event_id, report) != "no"
+            and scope_membership(scope, event_link_ids(db, event.event_id), report) != "no"
         ):
             return True
     return False
@@ -429,12 +446,13 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
 def evaluate_position(
     db: Connection, body: m.ComparisonRequest, context: m.PositionContext, evaluation_at: datetime,
 ) -> m.PositionEvaluation:
-    position = require_row(db, "assortment_position", context.position_id)
-    state, identity_state = position_state(db, context.position_id)
-    if state != "active":
-        raise CommandError(409, "position_retired", "Select an active assortment position.", position_id=context.position_id)
-    own_ti = trade_item_read(db, require_row(db, "trade_item", position["ti_id"]))
-    own_events = select_rows(db, "SELECT * FROM observation_event", position_id=position["id"])
+    position = require_active_position(db, context.position_id)
+    _, identity_state = position_state(db, context.position_id)
+    own_ti = trade_item_read(db, require_row(db, "trade_item", position_ti(db, position)))
+    own_events = [
+        row for position_id in position_group(db, position["id"])
+        for row in select_rows(db, "SELECT * FROM observation_event", position_id=position_id)
+    ]
     own_basis, own_cost, own_identity_unresolved = assess_own(
         db, select_latest(db, own_events, context, evaluation_at), context,
         evaluation_at, m.value_of(body.own_max_age_seconds), own_ti, identity_state,
