@@ -5,7 +5,9 @@ from typing import Literal
 
 from fastapi import APIRouter, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
 from starlette.exceptions import HTTPException
 
@@ -96,6 +98,24 @@ def create_app(db_path: Path) -> FastAPI:
         debug=False,
         lifespan=lifespan,
     )
+
+    app.mount("/swagger-ui", StaticFiles(directory=Path(__file__).with_name("swagger_ui")), name="swagger-ui")
+
+    @app.get("/docs", include_in_schema=False)
+    async def swagger_ui():
+        response = get_swagger_ui_html(
+            openapi_url="/openapi.json",
+            title="RSS - Swagger UI",
+            swagger_js_url="/swagger-ui/swagger-ui-bundle.js",
+            swagger_css_url="/swagger-ui/swagger-ui.css",
+            swagger_favicon_url="/swagger-ui/favicon-32x32.png",
+            swagger_ui_parameters={"validatorUrl": None},
+        )
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+        )
+        return response
 
     @app.middleware("http")
     async def sanitize_internal_errors(request: Request, call_next):

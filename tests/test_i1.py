@@ -20,7 +20,7 @@ def database(tmp_path: Path):
 def test_a02_positive_http_path_and_schema_replay(database):
     with TestClient(create_app(database)) as client:
         assert client.get("/openapi.json").status_code == 200
-        assert client.get("/docs").status_code == 404
+        assert client.get("/docs").status_code == 200
         assert client.get("/redoc").status_code == 404
         revision, payload, expected = run_scenario(client)
 
