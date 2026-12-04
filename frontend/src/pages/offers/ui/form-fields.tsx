@@ -1,3 +1,4 @@
+import type { AriaAttributes } from 'react'
 import { Button, Card, Flex, Form, Input, Select, Space } from 'antd'
 import { isDecimalText } from '@/shared/api'
 
@@ -40,7 +41,7 @@ export function showFact(fact?: Fact) {
   return discount ? `${discount.label} · ${value.key}` : value.key
 }
 
-function FactInput({ id, label, value, onChange, options, keyed, timestamp }: {
+function FactInput({ id, label, value, onChange, options, keyed, timestamp, ...accessibility }: AriaAttributes & {
   id?: string
   label: string
   value?: Fact
@@ -53,6 +54,8 @@ function FactInput({ id, label, value, onChange, options, keyed, timestamp }: {
   return (
     <Flex vertical gap="small">
       <Select
+        {...accessibility}
+        virtual={false}
         id={id}
         aria-label={`${label}: состояние`}
         options={[...states]}
@@ -64,6 +67,7 @@ function FactInput({ id, label, value, onChange, options, keyed, timestamp }: {
       {value?.state === 'known' && keyed && typeof known === 'object' && (
         <>
           <Select
+            virtual={false}
             aria-label={`${label}: тип`}
             options={[...keyTypes[keyed]]}
             value={known.kind}
@@ -79,6 +83,7 @@ function FactInput({ id, label, value, onChange, options, keyed, timestamp }: {
       )}
       {value?.state === 'known' && !keyed && (options ? (
         <Select
+          virtual={false}
           aria-label={label}
           value={typeof known === 'boolean' || (typeof known === 'string' && known !== '') ? known : undefined}
           options={options}

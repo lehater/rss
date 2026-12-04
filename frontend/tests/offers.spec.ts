@@ -9,8 +9,13 @@ const text = (page: Page | Locator, name: string) =>
     .or(page.getByRole("textbox", { name: `* ${name}`, exact: true }));
 
 async function choose(page: Page, name: string, value: string) {
-  await page.getByRole("combobox", { name, exact: true }).click();
-  await page.getByText(value, { exact: true }).filter({ visible: true }).last().click();
+  const control = page.getByRole("combobox", { name, exact: true });
+  await control.click();
+  await expect(control).toHaveAttribute("aria-expanded", "true");
+  const listId = await control.getAttribute("aria-controls");
+  expect(listId).toBeTruthy();
+  await page.locator(`[id="${listId}"]`).getByRole("option", { name: value, exact: true }).click();
+  await expect(control).toHaveAttribute("aria-expanded", "false");
 }
 
 async function evidence(form: Page | Locator, reference: string) {
@@ -318,7 +323,8 @@ for (const outcome of ["lost response", "500", "503"] as const) {
     });
     await openOffer(page, origin, offerId);
     await button(page, "Добавить наблюдение").click();
-    await fillObservation(page, "f1 synth uncertain");
+    await text(page, "Ключ события").fill("f1 synth uncertain");
+    await evidence(page.locator("form"), marker);
     checked = false;
     try {
       await button(page, "Сохранить наблюдение").click();
