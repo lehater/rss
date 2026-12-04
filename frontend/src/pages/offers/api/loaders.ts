@@ -16,8 +16,10 @@ export async function loadOffers({ request }: LoaderFunctionArgs) {
   ])
   if (offers.kind === 'error') return offers
   if (items.kind === 'error') return items
-  if (offers.revision !== items.revision) return inconsistent
-  return { kind: 'ok', offers: offers.data, items: items.data, revision: offers.revision } as const
+  if (offers.revision !== items.revision || offers.generation !== items.generation) return inconsistent
+  return {
+    kind: 'ok', offers: offers.data, items: items.data, revision: offers.revision, generation: offers.generation,
+  } as const
 }
 
 export async function loadOffer({ params, request }: LoaderFunctionArgs) {
@@ -39,8 +41,11 @@ export async function loadOffer({ params, request }: LoaderFunctionArgs) {
     events.data.some((event) => event.subject.kind !== 'offer' || event.subject.id !== offer.offer_id)) {
     return wrongSubject
   }
-  if (offers.revision !== items.revision || offers.revision !== events.revision) return inconsistent
-  return { kind: 'ok', offer, item, events: events.data, revision: offers.revision } as const
+  if (offers.revision !== items.revision || offers.revision !== events.revision ||
+    offers.generation !== items.generation || offers.generation !== events.generation) return inconsistent
+  return {
+    kind: 'ok', offer, item, events: events.data, revision: offers.revision, generation: offers.generation,
+  } as const
 }
 
 export type OfferSnapshot = Extract<Awaited<ReturnType<typeof loadOffer>>, { kind: 'ok' }>

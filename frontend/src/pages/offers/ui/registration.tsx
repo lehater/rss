@@ -8,10 +8,11 @@ import { EvidenceFields, idLength, requiredText, textLength } from './form-field
 import { isOfferId } from '../api/loaders'
 import { cleanEvidence, sameRecordedFacts } from './reconcile'
 
-function ItemForm({ onSelect, onClose, refresh }: {
+function ItemForm({ onSelect, onClose, refresh, ready }: {
   onSelect: (id: string) => void
   onClose: () => void
   refresh: () => void
+  ready: boolean
 }) {
   const [dirty, setDirty] = useState(false)
   const command = useOfferCommand(api.createItem, refresh)
@@ -20,12 +21,15 @@ function ItemForm({ onSelect, onClose, refresh }: {
     <Form<Schema<'ExternalItemInput'>>
       layout="vertical"
       onValuesChange={() => setDirty(true)}
-      onFinish={(input) => void command.submit({
-        ...input,
-        external_key: input.external_key || null,
-        key_scope: input.key_scope || null,
-        identity_evidence: cleanEvidence(input.identity_evidence) ?? [],
-      })}
+      onFinish={(input) => {
+        if (!ready) return
+        void command.submit({
+          ...input,
+          external_key: input.external_key || null,
+          key_scope: input.key_scope || null,
+          identity_evidence: cleanEvidence(input.identity_evidence) ?? [],
+        })
+      }}
     >
       <EditorGuard dirty={dirty && !command.confirmed} pending={command.pending} uncertain={command.uncertain} />
       <Form.Item label="Источник" name="source" rules={requiredText}><Input maxLength={textLength} disabled={command.locked} /></Form.Item>
@@ -41,7 +45,7 @@ function ItemForm({ onSelect, onClose, refresh }: {
       </ConfigProvider>
       {command.feedback}
       <Flex gap="small" wrap className="offer-actions">
-        <Button type="primary" htmlType="submit" disabled={command.locked} loading={command.pending}>
+        <Button type="primary" htmlType="submit" disabled={command.locked || !ready} loading={command.pending}>
           Сохранить позицию
         </Button>
         {itemId && <Button onClick={() => onSelect(itemId)}>К предложению</Button>}
@@ -56,7 +60,7 @@ function ItemForm({ onSelect, onClose, refresh }: {
           })}>Проверить состояние записи</Button>
         )}
         <EndEditor dirty={dirty && !command.confirmed} pending={command.pending}
-          uncertain={command.uncertain} end={onClose} />
+          uncertain={command.uncertain} end={onClose} refresh={refresh} />
       </Flex>
     </Form>
   )
@@ -84,6 +88,7 @@ export function Registration({ items, close, refresh, ready }: {
             setItemMode(false)
           }}
           refresh={refresh}
+          ready={ready}
         />
       ) : (
         <Form<Schema<'OfferInput'>>
@@ -112,7 +117,7 @@ export function Registration({ items, close, refresh, ready }: {
                 }))}
               />
             </Form.Item>
-            <Button disabled={command.locked || dirty} onClick={() => setItemMode(true)}>Новая внешняя позиция</Button>
+            <Button disabled={command.locked || dirty || !ready} onClick={() => setItemMode(true)}>Новая внешняя позиция</Button>
             <Form.Item label="Продавец" name="seller_scope" rules={requiredText}><Input maxLength={idLength} /></Form.Item>
             <Form.Item label="Область ключа предложения" name="offer_key_scope" dependencies={['external_offer_key']}
               rules={[({ getFieldValue }) => ({
@@ -141,7 +146,7 @@ export function Registration({ items, close, refresh, ready }: {
               })}>Проверить состояние записи</Button>
             )}
             <EndEditor dirty={dirty && !command.confirmed} pending={command.pending}
-              uncertain={command.uncertain} end={close} />
+              uncertain={command.uncertain} end={close} refresh={refresh} />
           </Flex>
         </Form>
       )}

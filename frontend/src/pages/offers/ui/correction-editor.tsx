@@ -153,7 +153,7 @@ export function CorrectionEditor({ start, snapshot, latest, refresh, close }: {
               </Button>
             )}
             <EndEditor dirty={dirty && !command.confirmed} pending={command.pending}
-              uncertain={command.uncertain} end={close} />
+              uncertain={command.uncertain} end={close} refresh={refresh} />
           </Flex>
         </Form>
       </Flex>

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Alert, Button, Card, Descriptions, Empty, Flex, Tabs, Typography } from 'antd'
 import { Link, useLoaderData, useParams, useRevalidator } from 'react-router'
-import { isCurrentRevision, useRevision } from '@/shared/api'
+import { isCurrentSnapshot, useRevision } from '@/shared/api'
 import type { Schema } from '@/shared/api'
 import { ReadProblem } from './command'
 import { CorrectionEditor, correctionBasis } from './correction-editor'
@@ -34,7 +34,7 @@ function OfferEvents({ events, disabled, onRepeat, onCorrect }: {
               const selection = event.resolutions?.find((resolution) => resolution.selected_report_id === report.report_id)
               return (
                 <Card size="small" key={report.report_id} title={
-                  `Сообщение от ${report.reported_at}${selection ? ' · исправление' : ''}`
+                  `Сообщение от ${report.reported_at}${selection ? ' · выбрано в решении' : ''}`
                 }>
                   <ReportFacts report={report.report} />
                   <Flex gap="small" wrap className="offer-actions">
@@ -76,7 +76,7 @@ function OfferDetail() {
   const { offerId } = useParams()
   const revalidator = useRevalidator()
   const [editor, setEditor] = useState<Editor>()
-  const snapshot = result.kind === 'ok' && isCurrentRevision(result.revision, latest) ? result : undefined
+  const snapshot = result.kind === 'ok' && isCurrentSnapshot(result, latest) ? result : undefined
   const refresh = () => { void revalidator.revalidate() }
   const closeEditor = () => setEditor(undefined)
 
@@ -95,7 +95,7 @@ function OfferDetail() {
       {!snapshot && (
         result.kind === 'error' && 'status' in result && result.status === 404 && !editor
           ? <Alert type="warning" showIcon title="Предложение не найдено" />
-          : <ReadProblem code={result.kind === 'error' ? result.code : 'outdated_revision'} />
+          : <ReadProblem code={result.kind === 'error' ? result.code : 'outdated_revision'} loading={revalidator.state === 'loading'} />
       )}
       {offerId && editor && (editor.kind === 'correct' ? (
         <CorrectionEditor start={editor.basis} snapshot={snapshot} latest={latest.maximum} refresh={refresh} close={closeEditor} />
@@ -130,7 +130,7 @@ function OfferDetail() {
                 />
               ),
             },
-            { key: 'history', label: 'История исправлений', children: <OfferHistory events={snapshot.events} /> },
+            { key: 'history', label: 'История решений', children: <OfferHistory events={snapshot.events} /> },
           ]} />
         </>
       )}

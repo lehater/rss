@@ -13,7 +13,7 @@ globalThis.fetch = async (request) => {
   return respond(request);
 };
 
-const { api, isDecimalText, isSafeInteger, parseSafeInteger } =
+const { api, invalidateReads, isDecimalText, isSafeInteger, parseSafeInteger } =
   await import("../src/shared/api/index.ts");
 
 const evidence = [{ source: "synthetic", reference: "test evidence", observed_at: null }];
@@ -116,7 +116,7 @@ test("validates the nested fields used by the offer editor without changing Valu
   }];
   respond = () => response(200, given, 4);
   assert.deepEqual(await api.readObservations({ event_id: "event-1" }), {
-    kind: "ok", status: 200, data: given, revision: 4,
+    kind: "ok", status: 200, data: given, revision: 4, generation: 0,
   });
 
   for (const invalid of [known(0.1), { state: "unknown", value: 0 }, { state: "missing" }]) {
@@ -204,4 +204,18 @@ test("returns only safe codes, and never retries a write without an established 
   respond = () => { throw new TypeError("fetch failed"); };
   assert.deepEqual(await api.saveObservation(observation), { kind: "uncertain", code: "network_error" });
   assert.equal(requests.length, 1);
+});
+
+
+test("after an uncertain editor is abandoned, an earlier read of the same revision cannot unlock a new editor", async () => {
+  let finishOldRead;
+  respond = () => new Promise((resolve) => { finishOldRead = resolve; });
+  const oldRead = api.readOffers();
+
+  invalidateReads();
+  finishOldRead(response(200, [], 7));
+  assert.deepEqual(await oldRead, { kind: "error", status: 200, code: "outdated_revision" });
+
+  respond = () => response(200, [], 7);
+  assert.equal((await api.readOffers()).kind, "ok");
 });

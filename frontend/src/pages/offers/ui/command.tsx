@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Alert, Button, Flex, Modal } from 'antd'
 import { useBlocker, useBeforeUnload } from 'react-router'
+import { invalidateReads } from '@/shared/api'
 import type { WriteResult } from '@/shared/api'
 
 const rejection: Record<string, string> = {
@@ -11,10 +12,11 @@ const rejection: Record<string, string> = {
   invalid_request: 'API отклонил структуру записи. Проверьте введённые поля.',
   record_not_found: 'Запись недоступна. Обновите данные и проверьте выбранное предложение.',
   inconsistent_revision: 'Данные изменились во время чтения. Обновите данные.',
-  outdated_revision: 'Получен устаревший снимок. Повторите чтение.',
+  outdated_revision: 'Повторите чтение. Если экземпляр RSS был заменён, завершите редактирование и откройте страницу заново.',
 }
 
-export function ReadProblem({ code }: { code: string }) {
+export function ReadProblem({ code, loading }: { code: string; loading: boolean }) {
+  if (loading) return <div role="status">Обновление данных…</div>
   return (
     <Alert
       showIcon
@@ -168,7 +170,10 @@ export function EditorGuard({ dirty, pending, uncertain }: {
         <Flex justify="end" gap="small">
           <Button autoFocus onClick={() => blocker.reset?.()}>Остаться</Button>
           {!pending && (
-            <Button danger onClick={() => blocker.proceed?.()}>
+            <Button danger onClick={() => {
+              if (uncertain) invalidateReads()
+              blocker.proceed?.()
+            }}>
               {uncertain ? 'Выйти с неизвестным результатом' : dirty ? 'Отказаться от черновика' : 'Перейти'}
             </Button>
           )}
@@ -179,16 +184,17 @@ export function EditorGuard({ dirty, pending, uncertain }: {
         ? 'Дождитесь ответа или возможности проверить сохранённое состояние.'
         : uncertain
           ? 'Выход не отменяет команду. При следующем открытии проверьте состояние записи.'
-          : 'При выходе введённые данные будут удалены.'}
+          : dirty ? 'При выходе введённые данные будут удалены.' : 'Команда завершена.'}
     </Modal>
   )
 }
 
-export function EndEditor({ dirty, pending, uncertain, end }: {
+export function EndEditor({ dirty, pending, uncertain, end, refresh }: {
   dirty: boolean
   pending: boolean
   uncertain: boolean
   end: () => void
+  refresh: () => void
 }) {
   const [prompt, setPrompt] = useState(false)
   const confirmLabel = uncertain ? 'Выйти с неизвестным результатом' : dirty ? 'Отказаться от черновика' : 'Перейти'
@@ -203,7 +209,13 @@ export function EndEditor({ dirty, pending, uncertain, end }: {
         okText={confirmLabel}
         cancelText="Остаться"
         onCancel={() => setPrompt(false)}
-        onOk={end}
+        onOk={() => {
+          if (uncertain) {
+            invalidateReads()
+            refresh()
+          }
+          end()
+        }}
       >
         {uncertain
           ? 'Выход не отменяет команду. Проверьте состояние записи при следующем открытии.'

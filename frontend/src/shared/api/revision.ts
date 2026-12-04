@@ -3,10 +3,10 @@ import { useSyncExternalStore } from "react";
 type RevisionKnowledge = {
   maximum: number | null;
   rejected: number | null;
+  generation: number;
 };
 
-let knowledge: RevisionKnowledge = { maximum: null, rejected: null };
-let epoch = 0;
+let knowledge: RevisionKnowledge = { maximum: null, rejected: null, generation: 0 };
 const listeners = new Set<() => void>();
 
 function update(next: RevisionKnowledge): void {
@@ -23,20 +23,32 @@ export function rejectRevision(expectedRevision: number, currentRevision?: numbe
   const { maximum, rejected } = knowledge;
   const nextMaximum = currentRevision === undefined ? maximum
     : maximum === null ? currentRevision : Math.max(maximum, currentRevision);
-  epoch += 1;
-  update({ maximum: nextMaximum, rejected: Math.max(expectedRevision, rejected ?? expectedRevision) });
+  update({
+    maximum: nextMaximum,
+    rejected: Math.max(expectedRevision, rejected ?? expectedRevision),
+    generation: knowledge.generation + 1,
+  });
 }
 
-export function readEpoch(): number {
-  return epoch;
+export function invalidateReads(): void {
+  update({ ...knowledge, generation: knowledge.generation + 1 });
 }
 
-export function isCurrentRevision(revision: number, { maximum, rejected }: RevisionKnowledge): boolean {
-  return (maximum === null || revision >= maximum) && (rejected === null || revision > rejected);
+export function readGeneration(): number {
+  return knowledge.generation;
 }
 
-export function isCurrentRead(revision: number, startedAt: number): boolean {
-  return startedAt === epoch && isCurrentRevision(revision, knowledge);
+export function isCurrentSnapshot(
+  snapshot: { revision: number; generation: number },
+  { maximum, rejected, generation }: RevisionKnowledge,
+): boolean {
+  return snapshot.generation === generation &&
+    (maximum === null || snapshot.revision >= maximum) &&
+    (rejected === null || snapshot.revision > rejected);
+}
+
+export function isCurrentRead(revision: number, generation: number): boolean {
+  return isCurrentSnapshot({ revision, generation }, knowledge);
 }
 
 function subscribe(listener: () => void): () => void {

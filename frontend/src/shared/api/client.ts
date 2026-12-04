@@ -3,7 +3,7 @@ import type { components, paths } from "./schema";
 import {
   isEvent, isId, isItem, isList, isOffer, isRecord, isSafeInteger, isWriteResult,
 } from "./runtime.ts";
-import { isCurrentRead, observeRevision, readEpoch, rejectRevision } from "./revision.ts";
+import { isCurrentRead, observeRevision, readGeneration, rejectRevision } from "./revision.ts";
 
 export type Schema<Name extends keyof components["schemas"]> = components["schemas"][Name];
 
@@ -16,7 +16,7 @@ type Failure = { kind: "error"; code: string; status?: number };
 type Stale = { kind: "stale"; code: "stale_revision"; status: 409; currentRevision?: number };
 type Uncertain = { kind: "uncertain"; code: string; status?: number };
 
-export type ReadResult<Data> = Success<Data> | Failure;
+export type ReadResult<Data> = (Success<Data> & { generation: number }) | Failure;
 export type WriteResult<Data> = Success<Data> | Failure | Stale | Uncertain;
 
 type Reply<Data> = { data?: { data: Data; revision: number }; error?: unknown; response: Response };
@@ -65,7 +65,7 @@ async function read<Data>(
   request: () => Promise<Reply<Data>>,
   validate: (entry: unknown) => boolean,
 ): Promise<ReadResult<Data>> {
-  const startedAt = readEpoch();
+  const generation = readGeneration();
   let reply: Reply<Data>;
   try {
     reply = await request();
@@ -78,10 +78,10 @@ async function read<Data>(
     return { kind: "error", status, code: "invalid_response" };
   }
   observeRevision(envelope.revision);
-  if (!isCurrentRead(envelope.revision, startedAt)) {
+  if (!isCurrentRead(envelope.revision, generation)) {
     return { kind: "error", status, code: "outdated_revision" };
   }
-  return { kind: "ok", status, data: envelope.data, revision: envelope.revision };
+  return { kind: "ok", status, data: envelope.data, revision: envelope.revision, generation };
 }
 
 function writeError(reply: Reply<unknown>, rules: WriteRules): Failure | Stale | Uncertain {

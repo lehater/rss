@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button, Empty, Flex, Input, Table, Typography } from 'antd'
 import { Link, useLoaderData, useRevalidator } from 'react-router'
-import { isCurrentRevision, useRevision } from '@/shared/api'
+import { isCurrentSnapshot, useRevision } from '@/shared/api'
 import type { Schema } from '@/shared/api'
 import { ReadProblem } from './command'
 import { isOfferId } from '../api/loaders'
@@ -18,7 +18,7 @@ export function OffersList() {
   const snapshot = result.kind === 'ok' ? result : undefined
   const items = snapshot?.items ?? []
   const byId = new Map(items.map((item) => [item.external_item_id, item]))
-  const ready = !!snapshot && isCurrentRevision(snapshot.revision, revision)
+  const ready = !!snapshot && isCurrentSnapshot(snapshot, revision)
   const searchTerm = search.trim().toLocaleLowerCase('ru')
   const rows = snapshot?.offers.filter((offer) =>
     [offer.seller_scope, offer.external_offer_key, byId.get(offer.external_item_id)?.source]
@@ -31,7 +31,7 @@ export function OffersList() {
         <Button type="primary" disabled={adding || !ready} onClick={() => setAdding(true)}>Добавить предложение</Button>
         <Button loading={state === 'loading'} onClick={() => void revalidate()}>Обновить</Button>
       </Flex>
-      {!ready && <ReadProblem code={result.kind === 'error' ? result.code : 'outdated_revision'} />}
+      {!ready && <ReadProblem code={result.kind === 'error' ? result.code : 'outdated_revision'} loading={state === 'loading'} />}
       {adding && <Registration items={items} ready={ready} close={() => setAdding(false)} refresh={() => void revalidate()} />}
       {ready && (
         <>

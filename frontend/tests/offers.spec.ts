@@ -135,6 +135,8 @@ test("operator registers an offer and nested fact before master, repeats it and 
   await button(page, "Добавить наблюдение").click();
   await fillObservation(page, "синтетическое событие F1");
   await knownText(page, "Условная цена", "00009.9900");
+  await choose(page, "Условная цена пропорциональна количеству форм: состояние", "Известно");
+  await choose(page, "Условная цена пропорциональна количеству форм", "Нет");
   await choose(page, "Условие скидки: состояние", "Известно");
   await choose(page, "Условие скидки: тип", "Карта");
   await text(page, "Условие скидки").fill("f1-card");
@@ -149,7 +151,7 @@ test("operator registers an offer and nested fact before master, repeats it and 
     },
     price_facts: {
       ordinary: { amount: known(exactPrice) },
-      conditional: { amount: known("00009.9900") },
+      conditional: { amount: known("00009.9900"), linear_for_n: known(false) },
       discount_condition: known({ kind: "card", key: "f1-card" }),
     },
   });
@@ -327,10 +329,11 @@ for (const outcome of ["lost response", "500", "503"] as const) {
       await expect(dialog).toContainText("Команда выполняется");
       await expect(dialog.getByRole("button", { name: "Отказаться от черновика" })).toHaveCount(0);
       await button(dialog, "Остаться").click();
+      await expect(dialog).toBeHidden();
     } finally {
       hold.resolve();
     }
-    await expect(page.getByText("Исход записи неизвестен", { exact: true })).toBeVisible();
+    await expect(page.getByRole("alert").getByText("Исход записи неизвестен", { exact: true })).toBeVisible();
     await expect(page.getByText("Запись сохранена", { exact: true })).toHaveCount(0);
     await expect(page.getByText("Запись отклонена", { exact: true })).toHaveCount(0);
     await expect(text(page, "Ключ события")).toHaveValue("f1 synth uncertain");
@@ -340,7 +343,7 @@ for (const outcome of ["lost response", "500", "503"] as const) {
       failReconciliation = true;
       await button(page, "Проверить состояние записи").click();
       await expect(page.getByText("Чтение не подтвердило запись. Команда могла ещё не завершиться.")).toBeVisible();
-      await expect(page.getByText("Исход записи неизвестен", { exact: true })).toBeVisible();
+      await expect(page.getByRole("alert").getByText("Исход записи неизвестен", { exact: true })).toBeVisible();
       expect(writes).toBe(1);
       failReconciliation = false;
     }
@@ -392,7 +395,7 @@ test("subject error and structural rejection leave draft editable and are distin
   expect((await submitObservation(page)).status()).toBe(422);
   await expect(page.getByText("Запись отклонена", { exact: true })).toBeVisible();
   await expect(page.getByText("invalid_request", { exact: true })).toBeVisible();
-  await expect(page.getByText("Исход записи неизвестен", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("alert").getByText("Исход записи неизвестен", { exact: true })).toHaveCount(0);
   await expect(text(page, "Ключ события")).toHaveValue("синтетический черновик F1");
   expect(writes).toBe(2);
 
@@ -400,4 +403,51 @@ test("subject error and structural rejection leave draft editable and are distin
     params: { subject_kind: "offer", subject_id: offerId },
   });
   expect((await result.json()).data).toEqual([]);
+});
+
+test("leaving an uncertain editor requires a fresh read before another write", async ({ origin, page, request }) => {
+  const { offerId } = await seedOffer(request, origin);
+  let failRead = false;
+  let writes = 0;
+  let failedReads = 0;
+  await page.route(apiPath("/observations"), async (route) => {
+    if (route.request().method() === "POST") {
+      writes += 1;
+      const committed = await route.fetch();
+      expect(committed.status()).toBe(201);
+      await route.abort("connectionreset");
+    } else if (failRead) {
+      failedReads += 1;
+      await route.fulfill({
+        status: 503,
+        json: { error: { code: "database_busy", message: "Synthetic", details: {} } },
+      });
+    } else {
+      await route.continue();
+    }
+  });
+
+  await openOffer(page, origin, offerId);
+  const add = button(page, "Добавить наблюдение");
+  await add.click();
+  await text(page, "Ключ события").fill("f1 abandoned uncertain write");
+  await evidence(page.locator("form"), marker);
+  await button(page, "Сохранить наблюдение").click();
+  await expect(page.getByRole("alert").getByText("Исход записи неизвестен", { exact: true })).toBeVisible();
+
+  failRead = true;
+  await button(page, "Закрыть форму").click();
+  const dialog = page.getByRole("dialog");
+  await button(dialog, "Выйти с неизвестным результатом").click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Не удалось обновить данные", { exact: true })).toBeVisible();
+  expect(failedReads).toBeGreaterThan(0);
+  await expect(add).toBeDisabled();
+  await expect(button(page, "Исправить цену")).toHaveCount(0);
+
+  failRead = false;
+  await button(page, "Обновить").click();
+  await expect(page.getByText("f1 abandoned uncertain write", { exact: true })).toBeVisible();
+  await expect(add).toBeEnabled();
+  expect(writes).toBe(1);
 });
