@@ -1,0 +1,25 @@
+services:
+  rss:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - data:/var/lib/rss
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "from http.client import HTTPConnection; c = HTTPConnection('127.0.0.1', 8000, timeout=2); c.request('GET', '/api/v1/health'); raise SystemExit(c.getresponse().status != 200)"
+      interval: 2s
+      timeout: 3s
+      retries: 5
+
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+
+volumes:
+  data:
