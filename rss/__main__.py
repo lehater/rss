@@ -12,9 +12,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m rss")
     commands = parser.add_subparsers(dest="command", required=True)
     migrate_cmd = commands.add_parser("migrate", help="Apply the database migration.")
-    serve_cmd = commands.add_parser("serve", help="Run the API on 127.0.0.1.")
+    serve_cmd = commands.add_parser("serve", help="Run the API.")
     for command in (migrate_cmd, serve_cmd):
         command.add_argument("--data-dir", type=Path, required=True)
+    serve_cmd.add_argument("--host", default="127.0.0.1", help="Listen address (default: %(default)s).")
     serve_cmd.add_argument("--port", type=int, default=8000, choices=range(1, 65536), metavar="PORT")
     args = parser.parse_args()
 
@@ -33,7 +34,7 @@ def main() -> None:
     # Uvicorn's warning and error handlers may emit raw protocol or exception text.
     uvicorn.run(
         create_app(db_path),
-        host="127.0.0.1",
+        host=args.host,
         port=args.port,
         access_log=False,
         proxy_headers=False,
