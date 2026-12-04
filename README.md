@@ -2,7 +2,7 @@
 
 RSS предназначен для поддержки деятельности предприятий малого розничного бизнеса.
 
-Первый срез [#21](https://github.com/lehater/rss/issues/21) находится на этапе I5. [Верификация SR01–15 и V01–12](docs/i5-verification.md) и [ручной синтетический эпизод S2](docs/s2-walkthrough.md) подготовлены для окончательной приёмки в [Draft PR #60](https://github.com/lehater/rss/pull/60). [Решение по I4](https://github.com/lehater/rss/pull/60#issuecomment-7397813316) закрепляет ревизию `327f1a3233aa7260c7dd2fe498b738f4758834e7`.
+Backend первого среза [#21](https://github.com/lehater/rss/issues/21) верифицирован и интегрирован в main ([PR #60](https://github.com/lehater/rss/pull/60), [PR #62](https://github.com/lehater/rss/pull/62)). [Верификация SR01–15 и V01–12](docs/i5-verification.md) и [ручной синтетический эпизод S2](docs/s2-walkthrough.md) подтверждают технический путь; пользовательский интерфейс и человеческая приёмка предстоят. [Решение по I4](https://github.com/lehater/rss/pull/60#issuecomment-7397813316) закрепляет ревизию `327f1a3233aa7260c7dd2fe498b738f4758834e7`.
 
 [Product Vision v0.1](docs/product-vision.md) — видение продукта и контекст первой итерации.
 
@@ -13,6 +13,8 @@ RSS предназначен для поддержки деятельности 
 [System Analysis v0.1](docs/system-analysis.md) — ACCEPTED: интегрированная аналитическая спецификация, системные требования и определение V&V первого среза (#21).
 
 [Architecture / Detailed Design v0.1](docs/architecture-design.md) — ACCEPTED: архитектура backend, хранение, HTTP API и план реализации первого среза (#21).
+
+[Frontend Concept v0.1](docs/frontend-concept.md) — согласованные принципы компоновки и взаимодействия пользовательского интерфейса; выбор реализации предстоит.
 
 ## Как начать работу
 
