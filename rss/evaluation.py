@@ -411,12 +411,16 @@ def candidate_event_applies(db, row, scope, context, evaluation_at) -> bool:
     return False
 
 
-def applicable_candidates(db: Connection, context: m.PositionContext, evaluation_at: datetime) -> dict[str, list[str]]:
+def applicable_candidates(
+    db: Connection, position_ids: tuple[str, ...], context: m.PositionContext, evaluation_at: datetime,
+) -> dict[str, list[str]]:
     candidates = {}
-    rows = db.execute(
-        "SELECT * FROM candidate_link AS link WHERE position_id = ? AND NOT EXISTS"
-        " (SELECT 1 FROM candidate_link_dismissal WHERE candidate_id = link.id) ORDER BY link.id",
-        (context.position_id,),
+    rows = (
+        row for position_id in position_ids for row in db.execute(
+            "SELECT * FROM candidate_link AS link WHERE position_id = ? AND NOT EXISTS"
+            " (SELECT 1 FROM candidate_link_dismissal WHERE candidate_id = link.id) ORDER BY link.id",
+            (position_id,),
+        )
     )
     for candidate in rows:
         scope = scope_type.validate_json(candidate["scope"])
@@ -454,8 +458,9 @@ def evaluate_position(
     position = require_active_position(db, context.position_id)
     _, identity_state = position_state(db, context.position_id)
     own_ti = trade_item_read(db, require_row(db, "trade_item", position_ti(db, position)))
+    position_ids = position_group(db, position["id"])
     own_events = [
-        row for position_id in position_group(db, position["id"])
+        row for position_id in position_ids
         for row in select_rows(db, "SELECT * FROM observation_event", position_id=position_id)
     ]
     own_basis, own_cost, own_identity_unresolved = assess_own(
@@ -472,7 +477,7 @@ def evaluate_position(
         " JOIN trade_item ON trade_item.id = decisions.ti_id WHERE trade_item.product_id = ?",
         (own_ti.product_id,),
     )
-    candidate_links = {} if own_identity_unresolved else applicable_candidates(db, context, evaluation_at)
+    candidate_links = {} if own_identity_unresolved else applicable_candidates(db, position_ids, context, evaluation_at)
     candidates = {row["id"] for row in decision_offers} | candidate_links.keys()
     sources = dict(db.execute(
         "SELECT offer.id, external_item.source FROM offer JOIN external_item ON external_item.id = offer.external_item_id"
@@ -509,9 +514,9 @@ def evaluate_position(
     reasons = list(own_basis.reasons) if own_cost is None else []
     search_evidence = []
     if not own_identity_unresolved and request_context_problem(context) is None:
-        search_evidence = applicable_evidence(db, context, evaluation_at, body.external_sources, assessments)
+        search_evidence = applicable_evidence(db, position_ids, context, evaluation_at, body.external_sources, assessments)
     reasons.extend(
-        reason(f"{row.outcome}_in_reported_scope", "position", context.position_id, row.evidence_id)
+        reason(f"{row.outcome}_in_reported_scope", "position", row.position_id, row.evidence_id)
         for row in search_evidence
     )
     aggregate = m.value_of(body.aggregate)

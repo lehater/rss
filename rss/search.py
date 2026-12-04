@@ -5,6 +5,7 @@ from typing import Literal
 
 from . import models as m
 from . import records as r
+from .catalog_corrections import require_active_position
 from .eligibility import eligibility_states
 from .selection import scope_problem
 from .storage import now
@@ -29,7 +30,7 @@ class SearchRead(SearchInput):
 
 
 def record_search(db: Connection, body: SearchInput) -> SearchWrite:
-    r.require_row(db, "assortment_position", body.position_id)
+    require_active_position(db, body.position_id)
     evidence_id = r.new_id()
     db.execute(
         "INSERT INTO search_evidence VALUES (?, ?, ?, ?, ?)",
@@ -94,7 +95,7 @@ def _search_applies(
 
 
 def applicable_evidence(
-    db: Connection, context: m.PositionContext, evaluation_at: datetime,
+    db: Connection, position_ids: tuple[str, ...], context: m.PositionContext, evaluation_at: datetime,
     source_scope: list[str] | None, assessments: list[m.CostBasis],
 ) -> list[SearchRead]:
     # A recorded candidate or applicable price is evidence of a found offer. Never
@@ -115,7 +116,10 @@ def applicable_evidence(
                 for offer_id in offer_ids
             )
     applicable = []
-    for row in read_search(db, position_id=context.position_id, include_dismissed=False):
+    searches = (
+        row for position_id in position_ids for row in read_search(db, position_id=position_id, include_dismissed=False)
+    )
+    for row in searches:
         if source_scope is not None and row.source not in source_scope:
             continue
         at = m.value_of(row.observed_at)

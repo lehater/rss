@@ -12,7 +12,7 @@ from scripts.check_i1 import serve
 from scripts.check_i2 import migrate
 from tests.scenario_i1 import known
 from tests.scenario_i3 import run_scenario
-from tests.scenario_i4 import check_row, check_v12, dispute_and_correct_a09, history, merge_a09
+from tests.scenario_i4 import check_row, check_v12, dispute_and_correct_a09, history, merge_a09, position_result
 
 
 def check_corrections():
@@ -20,22 +20,40 @@ def check_corrections():
         data_dir = Path(directory)
         migrate(data_dir)
         with serve(data_dir) as client:
-            world, _ = run_scenario(client)
+            world, baseline = run_scenario(client)
+            a05_offer = world.offers["A05"]
+            a05_path = "/observations?event_id=" + a05_offer["events"][0]["event_id"]
+            original_fact = world.read(a05_path)
+            world.confirm("A05")
+            late = position_result(world, "A05")
+            check_row(late, 11, 10, 1)
+            assert late["significant"]
+            assert late["offer_assessments"][0]["identity_decision_ids"] == [a05_offer["decision_id"]]
+            assert world.read(a05_path) == original_fact
             decision = merge_a09(world, data_dir / "rss.sqlite3")
             dispute_and_correct_a09(world, decision)
             check_v12(world)
             expected = world.evaluate()
+            corrected_ids = {world.positions[label]["position_id"] for label in ("A05", "A09")}
+            for before, after in zip(baseline["positions"], expected["positions"], strict=True):
+                assert before["position_id"] == after["position_id"]
+                if after["position_id"] not in corrected_ids:
+                    assert after == before
             a09 = world.positions["A09"]["position_id"]
             expected_history = history(world, "position", a09)
+            a09_event = world.offers["A09"]["events"][0]["event_id"]
+            expected_event_history = history(world, "event", a09_event)
         with serve(data_dir) as client:
             world.client = client
             assert world.evaluate() == expected
             assert history(world, "position", a09) == expected_history
+            assert history(world, "event", a09_event) == expected_event_history
             median = deepcopy(world.payload)
             median["aggregate"] = known("median")
             a01 = world.evaluate(median)["positions"][0]
             check_row(a01, 12, 20, 4)
             assert a01["significant"]
+    print("V04 HTTP: A05 late confirmation = 11/+10%, original observation remains unchanged")
     print("V09 HTTP: A09 11/+10% → disputed → 12/+20%, one vote; rollback and stale revision verified")
     print(f"V11 HTTP: ten positions and history identical after restart at revision {world.revision}; A01 median = 12/+20%")
     print("V12 HTTP: marker absent from 422/409/500 responses and server output; OpenAPI local, docs disabled")

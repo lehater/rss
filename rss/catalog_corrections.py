@@ -175,17 +175,18 @@ def relink(db, correction_id, body):
 
 
 def dismiss_position_evidence(db, correction_id, position_id):
-    db.execute(
+    members = [(correction_id, member) for member in position_group(db, position_id)]
+    db.executemany(
         "INSERT INTO search_evidence_dismissal SELECT evidence.id, ? FROM search_evidence AS evidence"
         " WHERE evidence.position_id = ? AND NOT EXISTS"
         " (SELECT 1 FROM search_evidence_dismissal WHERE evidence_id = evidence.id)",
-        (correction_id, position_id),
+        members,
     )
-    db.execute(
+    db.executemany(
         "INSERT INTO candidate_link_dismissal SELECT candidate.id, ? FROM candidate_link AS candidate"
         " WHERE candidate.position_id = ? AND NOT EXISTS"
         " (SELECT 1 FROM candidate_link_dismissal WHERE candidate_id = candidate.id)",
-        (correction_id, position_id),
+        members,
     )
 
 

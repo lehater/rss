@@ -12,6 +12,7 @@ MIGRATIONS = (
     "004_observations.sql",
     "005_catalog_corrections.sql",
     "006_same_event.sql",
+    "007_alias_evidence.sql",
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 DATABASE_NAME = "rss.sqlite3"
@@ -154,7 +155,7 @@ def verify_schema(db: sqlite3.Connection, version: int = SCHEMA_VERSION) -> None
         statement.removesuffix(";")
         for applied in range(1, version + 1)
         for statement in migration_statements(applied)
-        if statement.startswith("CREATE ")
+        if statement.startswith("CREATE ") and not statement.startswith("CREATE TEMP ")
     }
     actual = {row["sql"] for row in db.execute("SELECT sql FROM sqlite_schema")}
     if not expected or not expected.issubset(actual):
