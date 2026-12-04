@@ -173,6 +173,7 @@ class PriceFacts(Model):
     unit: Value[Text] = Field(default_factory=Unspecified)
     n: Value[DecimalText] = Field(default_factory=Unspecified)
     Q: Value[DecimalText] = Field(default_factory=Unspecified)
+    quantity_evidence: Evidence | None = None
     ordinary: PriceValue = Field(default_factory=PriceValue)
     conditional: PriceValue = Field(default_factory=PriceValue)
     discount_condition: Value[DiscountCondition] = Field(default_factory=Unspecified)
@@ -262,13 +263,19 @@ Aggregate = Literal["min", "max", "mean", "median"]
 
 
 class ComparisonRequest(Model):
-    positions: Annotated[list[PositionContext], Field(min_length=1, max_length=1)]
+    positions: Annotated[list[PositionContext], Field(min_length=1)]
     evaluation_at: Timestamp | None = None
     external_sources: Annotated[list[Text], Field(min_length=1, max_length=64)] | None = None
     aggregate: Value[Aggregate] = Field(default_factory=Unspecified)
     threshold_pct: Value[DecimalText] = Field(default_factory=Unspecified)
     own_max_age_seconds: Value[Seconds] = Field(default_factory=Unspecified)
     external_max_age_seconds: Value[Seconds] = Field(default_factory=Unspecified)
+
+    @model_validator(mode="after")
+    def unique_positions(self):
+        if len({context.position_id for context in self.positions}) != len(self.positions):
+            raise ValueError("Select each assortment position once.")
+        return self
 
 
 class Response(Model, Generic[T]):
@@ -418,7 +425,9 @@ class AcquisitionBasis(Model):
     mandatory_delivery: ResultNumber
     unit: Text
     currency: Text
-    price_basis: Literal["whole_acquisition"]
+    price_basis: Literal["whole_acquisition", "per_trade_item"]
+    price_mode: Literal["ordinary", "conditional"]
+    discount_condition: DiscountCondition | None = None
 
 
 class CostBasis(Model):

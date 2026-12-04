@@ -1,29 +1,33 @@
 from datetime import datetime
 from fractions import Fraction
 from sqlite3 import Connection
+from statistics import median
 
 from . import models as m
 from .catalog_i2 import position_state, trade_item_status
+from .eligibility import condition_satisfaction
 from .identity import bounds, identity_issues, inside, resolve_identity, scope_membership, scope_type
 from .identity_models import VariantInterval
 from .observation_resolutions import effective_reports, resolution_refs
 from .offer_relations import OfferGroup, offer_groups
 from .records import CommandError, event_read, product_read, require_row, select_rows, trade_item_read
 from .search import applicable_evidence
-from .selection import DIMENSIONS, Selection, fact_ids, scope_problem, select_latest
+from .selection import Selection, fact_ids, scope_problem, select_latest
 from .storage import now
 
 
 MESSAGES = {
-    "aggregate_unsupported": "This aggregation rule is unavailable for multiple independent offers in I2.",
     "age_limit_unknown": "A nonnegative maximum age is required.",
     "aggregate_unknown": "The aggregation rule is unknown.",
     "availability_unknown": "Availability lacks verified evidence.",
-    "context_incomplete": "The request requires a known measure, currency, ordinary price and proven scope.",
+    "context_conflict": "The requested maximum quantity is below the requested minimum.",
+    "context_incomplete": "The request requires a supported measure, known currency and price mode, a positive quantity range and proven scope.",
     "context_unknown": "The recorded acquisition scope is not established for the request.",
     "currency_mismatch": "The observed currency differs from the requested currency.",
     "currency_unknown": "The observation needs a known currency.",
     "delivery_unknown": "Mandatory delivery for the whole purchase lacks usable evidence.",
+    "discount_condition_unknown": "Eligibility for the observed discount condition was not established.",
+    "discount_not_applicable": "Evidence shows the observed discount condition is not satisfied.",
     "different_context": "The recorded acquisition scope differs from the request.",
     "event_conflict": "Conflicting reports could change the selected observation.",
     "future_observation": "The observation occurs after the evaluation moment.",
@@ -33,6 +37,7 @@ MESSAGES = {
     "identity_unconfirmed": "The event lacks applicable confirmation for the requested product and form.",
     "incompatible_unit": "The supported comparison requires matching quantities measured in pieces.",
     "invalid_gtin": "The reported GTIN does not have the required format or check digit.",
+    "linearity_unproven": "The trade item price is not established for the whole purchase.",
     "no_collected_evidence": "There are no recorded price facts for this offer in the assessment.",
     "not_found_in_reported_scope": "A recorded search found no offer within its reported scope.",
     "no_eligible_offers": "There is no usable external offer for this assessment.",
@@ -40,15 +45,16 @@ MESSAGES = {
     "observation_time_unknown": "The observation time is unknown.",
     "offer_relation_conflict": "The recorded relations leave the offer group disputed.",
     "own_identity_unresolved": "The recorded evidence leaves the own position identity unresolved.",
+    "own_basis_nonpositive": "A percentage deviation requires a positive own unit cost.",
     "own_price_missing": "There is no recorded price fact for this own position.",
     "possible_duplicate": "A possible duplicate leaves the offer's independence unresolved.",
-    "price_basis_unknown": "A verified price for the whole acquisition is required.",
-    "price_missing": "The ordinary price is unknown.",
-    "price_not_interpretable": "The ordinary price lacks a usable positive amount.",
+    "price_basis_unknown": "The selected price needs a verified acquisition or trade item basis.",
+    "price_missing": "The price in the selected mode is unknown.",
+    "price_not_interpretable": "A nonpositive price needs evidence that it is the full retail price for this purchase.",
     "quantity_conflict": "The reported total does not equal the proven item count times the number of items.",
     "quantity_invalid": "The quantities must be positive and the number of items must be a whole number.",
     "quantity_outside_context": "The acquisition quantity is outside the requested range.",
-    "quantity_unknown": "The supported comparison requires the quantity per item, item count and reported total.",
+    "quantity_unknown": "The total acquisition quantity cannot be established for the verified trade item.",
     "retail_kind_unknown": "Retail purpose lacks verified evidence.",
     "stale_observation": "The observation exceeds the maximum age.",
     "superseded_observation": "A later potentially relevant observation takes precedence.",
@@ -82,10 +88,40 @@ def rational(value: m.Value[m.DecimalText]) -> Fraction | None:
     return Fraction(text) if text is not None else None
 
 
+def acquisition_quantity(facts: m.PriceFacts, ti: m.TradeItemRead) -> tuple[Fraction | None, Fraction | None, str | None]:
+    content = rational(ti.content_quantity)
+    if content is None or content.denominator != 1:
+        return None, None, "trade_item_form_conflict"
+    form = m.value_of(ti.package_form)
+    if not ((form == "single" and content == 1) or (form == "pack" and content > 1)):
+        return None, None, "trade_item_form_conflict"
+    q, n, quantity = rational(facts.q), rational(facts.n), rational(facts.Q)
+    if any(value is not None and value <= 0 for value in (q, n, quantity)):
+        return None, None, "quantity_invalid"
+    if n is not None and n.denominator != 1:
+        return None, None, "quantity_invalid"
+    if q is not None and q != content:
+        return None, None, "trade_item_form_conflict"
+    if n is not None:
+        total = content * n
+        if quantity is not None and quantity != total:
+            return None, None, "quantity_conflict"
+        return total, n, None
+    if quantity is None:
+        return None, None, "quantity_unknown"
+    count = quantity / content
+    if count.denominator != 1:
+        return None, None, "quantity_conflict"
+    if not facts.quantity_evidence:
+        return None, None, "quantity_unknown"
+    return quantity, count, None
+
+
 def cost_inputs(
     context: m.PositionContext,
     report: m.ObservationReport,
     ti: m.TradeItemRead,
+    evaluation_at: datetime,
 ) -> tuple[m.AcquisitionBasis | None, Fraction | None, str | None]:
     acquisition = report.context
     if m.value_of(acquisition.retail_kind) == "non_retail":
@@ -106,25 +142,36 @@ def cost_inputs(
         return None, None, "currency_mismatch"
     if unit != m.value_of(context.common_unit) or unit != m.value_of(ti.unit):
         return None, None, "incompatible_unit"
-    q, n, quantity = rational(facts.q), rational(facts.n), rational(facts.Q)
-    if q is None or n is None or quantity is None:
-        return None, None, "quantity_unknown"
-    if min(q, n, quantity) <= 0 or n.denominator != 1:
-        return None, None, "quantity_invalid"
-    if q != rational(ti.content_quantity):
-        return None, None, "trade_item_form_conflict"
-    if q * n != quantity:
-        return None, None, "quantity_conflict"
+    quantity, count, problem = acquisition_quantity(facts, ti)
+    if problem is not None:
+        return None, None, problem
     if not rational(context.quantity_min) <= quantity <= rational(context.quantity_max):
         return None, None, "quantity_outside_context"
 
-    price = rational(facts.ordinary.amount)
+    mode = m.value_of(context.price_mode)
+    condition = None
+    selected_price = facts.ordinary
+    if mode == "conditional":
+        condition = m.value_of(facts.discount_condition)
+        satisfied = condition_satisfaction(context, condition, evaluation_at) if condition is not None else None
+        if satisfied is None:
+            return None, None, "discount_condition_unknown"
+        if satisfied is False:
+            return None, None, "discount_not_applicable"
+        selected_price = facts.conditional
+
+    price = rational(selected_price.amount)
     if price is None:
         return None, None, "price_missing"
-    if price <= 0:
+    if price <= 0 and not facts.economic_basis:
         return None, None, "price_not_interpretable"
-    if m.value_of(facts.ordinary.basis) != "whole_acquisition" or not facts.ordinary.evidence:
+    price_basis = m.value_of(selected_price.basis)
+    if price_basis is None or not selected_price.evidence:
         return None, None, "price_basis_unknown"
+    if price_basis == "per_trade_item":
+        if count > 1 and m.value_of(selected_price.linear_for_n) is not True:
+            return None, None, "linearity_unproven"
+        price *= count
     delivery = rational(facts.mandatory_delivery)
     if delivery is None and facts.mandatory_delivery.state == "not_applicable":
         delivery = Fraction(0)
@@ -133,24 +180,27 @@ def cost_inputs(
 
     basis = m.AcquisitionBasis(
         quantity=result_number(quantity), price=result_number(price), mandatory_delivery=result_number(delivery),
-        unit=unit, currency=currency, price_basis="whole_acquisition",
+        unit=unit, currency=currency, price_basis=price_basis, price_mode=mode, discount_condition=condition,
     )
     return basis, (price + delivery) / quantity, None
 
 
-def valid_context(context: m.PositionContext) -> bool:
+def request_context_problem(context: m.PositionContext) -> str | None:
     minimum = rational(context.quantity_min)
     maximum = rational(context.quantity_max)
-    return (
+    if minimum is not None and maximum is not None and minimum > maximum:
+        return "context_conflict"
+    if not (
         m.value_of(context.common_unit) == "шт."
-        and m.value_of(context.currency) == "RUB"
-        and m.value_of(context.price_mode) == "ordinary"
+        and m.value_of(context.currency) is not None
+        and m.value_of(context.price_mode) is not None
         and minimum is not None
         and maximum is not None
         and 0 < minimum <= maximum
         and scope_problem(context.scope, context.scope) is None
-        and all(m.value_of(getattr(context.scope, name)) is not None for name in DIMENSIONS[:3])
-    )
+    ):
+        return "context_incomplete"
+    return None
 
 
 def observation_basis(db: Connection, selection: Selection, group: OfferGroup | None = None) -> m.CostBasis:
@@ -200,8 +250,9 @@ def check_selection(
         basis.reasons.append(reason(code, scope, subject_id))
     if selection.latest:
         basis.event_id = selection.latest[0].row["id"]
-    if not valid_context(context):
-        basis.reasons.append(reason("context_incomplete", "position", context.position_id))
+    problem = request_context_problem(context)
+    if problem is not None:
+        basis.reasons.append(reason(problem, "position", context.position_id))
         return False
     if not selection.latest:
         return False
@@ -225,8 +276,9 @@ def check_selection(
 
 def set_cost(
     basis: m.CostBasis, selection: Selection, context: m.PositionContext, ti: m.TradeItemRead,
+    evaluation_at: datetime,
 ) -> Fraction | None:
-    acquisition, cost, problem = cost_inputs(context, selection.latest[0].report.report, ti)
+    acquisition, cost, problem = cost_inputs(context, selection.latest[0].report.report, ti, evaluation_at)
     if problem is not None:
         basis.reasons.append(reason(problem, "event", *fact_ids(selection.latest)))
         return None
@@ -263,7 +315,7 @@ def assess_own(
     )
     if identity_unresolved:
         basis.reasons.append(reason("own_identity_unresolved", "position", context.position_id, *position_decision_ids))
-    cost = set_cost(basis, selection, context, ti) if usable and not identity_unresolved else None
+    cost = set_cost(basis, selection, context, ti, evaluation_at) if usable and not identity_unresolved else None
     return basis, cost, identity_unresolved
 
 
@@ -317,7 +369,7 @@ def assess_offer(
     if ti.product_id != own_ti.product_id:
         basis.reasons.append(reason("identity_conflict", "offer", *group.offer_ids, ti_id, own_ti.product_id))
         return basis, None
-    return basis, set_cost(basis, selection, context, ti)
+    return basis, set_cost(basis, selection, context, ti, evaluation_at)
 
 
 def candidate_event_applies(db, row, scope, context, evaluation_at) -> bool:
@@ -356,7 +408,19 @@ def applicable_candidates(db: Connection, context: m.PositionContext, evaluation
 def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
     moment = body.evaluation_at if body.evaluation_at is not None else now()
     evaluation_at = datetime.fromisoformat(moment)
-    [context] = body.positions
+    return m.Evaluation(
+        evaluation_at=moment,
+        aggregate=body.aggregate,
+        threshold=body.threshold_pct,
+        max_age=m.AgeLimits(own_seconds=body.own_max_age_seconds, external_seconds=body.external_max_age_seconds),
+        source_scope=body.external_sources,
+        positions=[evaluate_position(db, body, context, evaluation_at) for context in body.positions],
+    )
+
+
+def evaluate_position(
+    db: Connection, body: m.ComparisonRequest, context: m.PositionContext, evaluation_at: datetime,
+) -> m.PositionEvaluation:
     position = require_row(db, "assortment_position", context.position_id)
     state, identity_state = position_state(db, context.position_id)
     if state != "active":
@@ -422,13 +486,17 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
             reasons.append(reason("no_collected_evidence", "position", context.position_id))
     elif aggregate is None:
         reasons.append(reason("aggregate_unknown", "field", context.position_id))
-    elif len(eligible_costs) == 1:
-        [reference] = eligible_costs
     elif aggregate == "mean":
         reference = sum(eligible_costs, Fraction(0)) / len(eligible_costs)
+    elif aggregate == "min":
+        reference = min(eligible_costs)
+    elif aggregate == "max":
+        reference = max(eligible_costs)
     else:
-        reasons.append(reason("aggregate_unsupported", "field", context.position_id))
-    if reference is not None and own_cost is not None:
+        reference = median(eligible_costs)
+    if own_cost is not None and own_cost <= 0:
+        reasons.append(reason("own_basis_nonpositive", "position", context.position_id, own_basis.event_id))
+    elif reference is not None and own_cost is not None:
         delta = 100 * (reference - own_cost) / own_cost
         threshold = rational(body.threshold_pct)
         if threshold is None or threshold <= 0:
@@ -441,27 +509,18 @@ def evaluate(db: Connection, body: m.ComparisonRequest) -> m.Evaluation:
         status = "full"
     elif own_cost is not None or reference is not None:
         status = "partial"
-    return m.Evaluation(
-        evaluation_at=moment,
-        aggregate=body.aggregate,
-        threshold=body.threshold_pct,
-        max_age=m.AgeLimits(own_seconds=body.own_max_age_seconds, external_seconds=body.external_max_age_seconds),
-        source_scope=body.external_sources,
-        positions=[
-            m.PositionEvaluation(
-                position_id=context.position_id,
-                context=context,
-                status=status,
-                own_cost=own_basis.cost,
-                reference=result_number(reference) if reference is not None else None,
-                delta_pct=result_number(delta) if delta is not None else None,
-                significant=significant,
-                eligible_offer_count=len(eligible_costs),
-                own_basis=own_basis,
-                offer_assessments=assessments,
-                search_evidence_ids=[evidence_id for evidence_id, _ in search_evidence],
-                reasons=reasons,
-                reference_note="One eligible offer." if reference is not None and len(eligible_costs) == 1 else None,
-            )
-        ],
+    return m.PositionEvaluation(
+        position_id=context.position_id,
+        context=context,
+        status=status,
+        own_cost=own_basis.cost,
+        reference=result_number(reference) if reference is not None else None,
+        delta_pct=result_number(delta) if delta is not None else None,
+        significant=significant,
+        eligible_offer_count=len(eligible_costs),
+        own_basis=own_basis,
+        offer_assessments=assessments,
+        search_evidence_ids=[evidence_id for evidence_id, _ in search_evidence],
+        reasons=reasons,
+        reference_note="One eligible offer." if reference is not None and len(eligible_costs) == 1 else None,
     )

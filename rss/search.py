@@ -5,6 +5,7 @@ from typing import Literal
 
 from . import models as m
 from . import records as r
+from .eligibility import eligibility_states
 from .selection import scope_problem
 from .storage import now
 
@@ -45,8 +46,11 @@ def read_search(db: Connection, position_id=None, source=None) -> list[SearchRea
     ]
 
 
-def _context_covers(search: m.SearchContext, request: m.PositionContext) -> bool:
-    if m.value_of(search.price_mode) != "ordinary" or m.value_of(request.price_mode) != "ordinary":
+def _context_covers(
+    search: m.SearchContext, searched_at: datetime, request: m.PositionContext, evaluation_at: datetime,
+) -> bool:
+    mode = m.value_of(search.price_mode)
+    if mode is None or mode != m.value_of(request.price_mode):
         return False
     for name in ("common_unit", "currency"):
         actual = m.value_of(getattr(search, name))
@@ -61,7 +65,18 @@ def _context_covers(search: m.SearchContext, request: m.PositionContext) -> bool
     search_min, request_min, request_max, search_max = map(Fraction, limits)
     if not 0 < search_min <= request_min <= request_max <= search_max:
         return False
-    return scope_problem(search.scope, request.scope) is None
+    if scope_problem(search.scope, request.scope) is not None:
+        return False
+    if mode == "ordinary":
+        return True
+
+    searched_states = eligibility_states(search, searched_at)
+    requested_states = eligibility_states(request, evaluation_at)
+    return (
+        searched_states == requested_states
+        and None not in searched_states.values()
+        and True in searched_states.values()
+    )
 
 
 def applicable_evidence(
@@ -85,21 +100,18 @@ def applicable_evidence(
                 ).fetchone()["source"]
                 for offer_id in offer_ids
             )
-    rows = read_search(db, position_id=context.position_id)
-    seen_found = {
-        row.source for row in rows
-        if row.outcome == "found" and m.value_of(row.observed_at) is not None
-        and datetime.fromisoformat(m.value_of(row.observed_at)) <= evaluation_at
-        and _context_covers(row.context, context)
-    }
-    found_sources.update(seen_found)
-    result = []
-    for row in rows:
+    covered_not_found = []
+    for row in read_search(db, position_id=context.position_id):
+        if source_scope is not None and row.source not in source_scope:
+            continue
         at = m.value_of(row.observed_at)
-        if (
-            row.outcome == "not_found" and at is not None and datetime.fromisoformat(at) <= evaluation_at
-            and row.source not in found_sources and (source_scope is None or row.source in source_scope)
-            and _context_covers(row.context, context)
-        ):
-            result.append((row.evidence_id, row.source))
-    return result
+        if at is None:
+            continue
+        searched_at = datetime.fromisoformat(at)
+        if searched_at > evaluation_at or not _context_covers(row.context, searched_at, context, evaluation_at):
+            continue
+        if row.outcome == "found":
+            found_sources.add(row.source)
+        else:
+            covered_not_found.append((row.evidence_id, row.source))
+    return [(evidence_id, source) for evidence_id, source in covered_not_found if source not in found_sources]

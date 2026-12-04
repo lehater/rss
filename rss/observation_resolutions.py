@@ -39,7 +39,7 @@ def _without_evidence(content):
         return {
             key: _without_evidence(value)
             for key, value in content.items()
-            if key not in {"raw_evidence", "evidence", "delivery_evidence"}
+            if key not in {"raw_evidence", "evidence", "delivery_evidence", "quantity_evidence"}
         }
     if isinstance(content, list):
         return [_without_evidence(item) for item in content]
@@ -71,6 +71,7 @@ def _proof_count(report: m.ObservationReport) -> int:
         report.context.evidence, report.context.scope.evidence,
         report.price_facts.ordinary.evidence, report.price_facts.conditional.evidence,
         report.price_facts.delivery_evidence,
+        report.price_facts.quantity_evidence,
     ))
 
 

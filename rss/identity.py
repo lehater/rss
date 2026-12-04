@@ -379,7 +379,11 @@ def identity_issues(
     issues.extend(catalog.claimed_identifier_problems(db, ti.ti_id, report.claimed_identifiers))
     if isinstance(report, m.ObservationReport):
         q = m.value_of(report.price_facts.q)
-        if q is not None and Fraction(q) != property_value(ti, "content_quantity"):
+        if (
+            q is not None and Fraction(q) > 0
+            and m.value_of(report.price_facts.unit) == m.value_of(ti.unit)
+            and Fraction(q) != property_value(ti, "content_quantity")
+        ):
             issues.append("trade_item_form_conflict")
     return list(dict.fromkeys(issues))
 
