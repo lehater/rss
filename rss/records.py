@@ -146,8 +146,9 @@ def event_read(db: Connection, row: Row) -> m.EventRead:
 
 def register_observation(db: Connection, body: m.ObservationInput) -> m.ObservationWrite:
     from .catalog_corrections import require_active_position
+    from .event_links import equivalent_event_subjects, event_ids
     from .identity import observation_identity_issues
-    from .observation_resolutions import effective_reports, reports_agree
+    from .observation_resolutions import effective_reports, event_observation_reports, reports_agree
 
     offer_id = body.subject.id if body.subject.kind == "offer" else None
     position_id = body.subject.id if body.subject.kind == "position" else None
@@ -177,9 +178,13 @@ def register_observation(db: Connection, body: m.ObservationInput) -> m.Observat
     else:
         event_id = event["id"]
         prior = event_read(db, event)
-        for previous in prior.reports:
+        members = event_ids(db, event_id)
+        reports = (event_observation_reports(db, prior)
+                   if len(members) > 1 and equivalent_event_subjects(db, members) else prior.reports)
+        for previous in reports:
             if previous.report == body.report:
-                return m.ObservationWrite(event_id=event_id, report_id=previous.report_id, outcome="repeated")
+                original = require_row(db, "observation_report", previous.report_id)
+                return m.ObservationWrite(event_id=original["event_id"], report_id=previous.report_id, outcome="repeated")
 
     report_id = new_id()
     db.execute("INSERT INTO observation_report VALUES (?, ?, ?, ?)", (report_id, event_id, now(), payload))

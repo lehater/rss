@@ -413,7 +413,12 @@ def candidate_event_applies(db, row, scope, context, evaluation_at) -> bool:
 
 def applicable_candidates(db: Connection, context: m.PositionContext, evaluation_at: datetime) -> dict[str, list[str]]:
     candidates = {}
-    for candidate in select_rows(db, "SELECT * FROM candidate_link", position_id=context.position_id):
+    rows = db.execute(
+        "SELECT * FROM candidate_link AS link WHERE position_id = ? AND NOT EXISTS"
+        " (SELECT 1 FROM candidate_link_dismissal WHERE candidate_id = link.id) ORDER BY link.id",
+        (context.position_id,),
+    )
+    for candidate in rows:
         scope = scope_type.validate_json(candidate["scope"])
         offer_id = candidate["offer_id"]
         if isinstance(scope, VariantInterval):
@@ -467,7 +472,7 @@ def evaluate_position(
         " JOIN trade_item ON trade_item.id = decisions.ti_id WHERE trade_item.product_id = ?",
         (own_ti.product_id,),
     )
-    candidate_links = applicable_candidates(db, context, evaluation_at)
+    candidate_links = {} if own_identity_unresolved else applicable_candidates(db, context, evaluation_at)
     candidates = {row["id"] for row in decision_offers} | candidate_links.keys()
     sources = dict(db.execute(
         "SELECT offer.id, external_item.source FROM offer JOIN external_item ON external_item.id = offer.external_item_id"
@@ -503,7 +508,7 @@ def evaluate_position(
     significant = None
     reasons = list(own_basis.reasons) if own_cost is None else []
     search_evidence = []
-    if request_context_problem(context) is None:
+    if not own_identity_unresolved and request_context_problem(context) is None:
         search_evidence = applicable_evidence(db, context, evaluation_at, body.external_sources, assessments)
     reasons.extend(
         reason(f"{row.outcome}_in_reported_scope", "position", context.position_id, row.evidence_id)

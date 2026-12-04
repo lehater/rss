@@ -72,3 +72,13 @@ CREATE TABLE catalog_correction_decision (
     decision_id TEXT NOT NULL REFERENCES scoped_identity_decision (id),
     PRIMARY KEY (correction_id, decision_id)
 ) STRICT;
+
+CREATE TABLE search_evidence_dismissal (
+    evidence_id TEXT NOT NULL PRIMARY KEY REFERENCES search_evidence (id),
+    correction_id TEXT NOT NULL REFERENCES catalog_correction (id)
+) STRICT;
+
+CREATE TABLE candidate_link_dismissal (
+    candidate_id TEXT NOT NULL PRIMARY KEY REFERENCES candidate_link (id),
+    correction_id TEXT NOT NULL REFERENCES catalog_correction (id)
+) STRICT;

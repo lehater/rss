@@ -61,6 +61,8 @@ class CatalogCorrection(RecordedDecision):
     trade_items: list[TradeItemChange]
     positions: list[PositionChange]
     decisions: list[i.IdentityRead]
+    dismissed_candidate_ids: list[m.ID]
+    dismissed_search_evidence_ids: list[m.ID]
 
 
 class AssortmentDecision(RecordedDecision):
@@ -129,6 +131,10 @@ def catalog_correction(db, correction_id):
                    for item in r.select_rows(db, "SELECT * FROM position_correction", correction_id=correction_id)],
         decisions=[decision for item in r.select_rows(db, "SELECT * FROM catalog_correction_decision", correction_id=correction_id)
                    for decision in identity.list_identity_decisions(db, decision_id=item["decision_id"])],
+        dismissed_candidate_ids=[item["candidate_id"] for item in
+                                 r.select_rows(db, "SELECT * FROM candidate_link_dismissal", correction_id=correction_id)],
+        dismissed_search_evidence_ids=[item["evidence_id"] for item in
+                                       r.select_rows(db, "SELECT * FROM search_evidence_dismissal", correction_id=correction_id)],
     )
 
 

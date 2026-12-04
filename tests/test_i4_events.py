@@ -47,6 +47,14 @@ def test_linked_reports_share_resolution_and_event_masks(world):
     assert world.write(
         "/corrections/catalog", link(second, first), guard=True, status=200, changed=False,
     ) == {**linked, "outcome": "repeated"}
+    [original_event] = world.read("/observations?event_id=" + first["event_id"])
+    repeated = world.write("/observations", {
+        "subject": original_event["subject"], "event_id": second["event_id"],
+        "report": original_event["reports"][0]["report"],
+    }, status=200, changed=False)
+    assert (repeated["event_id"], repeated["report_id"], repeated["outcome"]) == (
+        first["event_id"], first["report_id"], "repeated",
+    )
     evaluation = world.compare()
     cost(evaluation, None, 0)
     basis = assert_offer_reason(evaluation, offer, "event_conflict")

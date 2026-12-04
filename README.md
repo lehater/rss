@@ -148,7 +148,8 @@ A09 проверена до выявления дубля. Выявление и
 rss_i3_source=$(mktemp -d /tmp/rss-accepted-i3.XXXXXXXX)
 git archive a4f7a13047fce7413304593fb74c33dfd26034e0 | tar -xf - -C "$rss_i3_source"
 python -m scripts.check_i4 --i3-checkout "$rss_i3_source"
-strace -f -e trace=network -o /tmp/rss-i4-network.log python -m scripts.check_i4
+strace -f -e trace=socket,bind,listen,connect,accept,accept4,getsockname,getpeername \
+  -o /tmp/rss-i4-network.log python -m scripts.check_i4 --i3-checkout "$rss_i3_source"
 ```
 
 Команды I1–I3 выше проверяют регрессию и открытие баз прежних ревизий на текущей схеме. Для повторения исторической проверки I2 → I3 на прежней схеме 4 выполните `python -m scripts.check_i3 --i2-checkout "$rss_i2_source"` из архива I3.
@@ -160,7 +161,7 @@ strace -f -e trace=network -o /tmp/rss-i4-network.log python -m scripts.check_i4
 | V11 | [Сквозной прогон](scripts/check_i4.py) сверяет десять позиций после обычного рестарта с историей коррекции. Для A01 median=12, +20%, значимо при 10%. Миграция 4 → 6 сохраняет все прежние таблицы, результат V01 и ревизию 91. Создаётся резервная копия схемы 4 с правами `0600` |
 | V12 | Сквозной прогон проверяет ответы 422/409/500, маркер в теле, пути и query string, вывод сервера, OpenAPI и отключённые docs/redoc. Сетевая трасса позволяет сверить адреса фактических соединений |
 
-`POST /api/v1/corrections/catalog` принимает `correct_properties`, `correct_identifier`, `retire_duplicate`, `retire_position_duplicate`, `relink_position`, `resolve_position_identity` и `link_same_event`. Команды используют текущую `expected_revision` и доказательства S2. При выводе Product-дубля каждая активная TI должна иметь доказанную эквивалентную форму, а затронутые позиции и соответствия требуют явных решений в той же команде. Ссылку позиции на новый TI подтверждают на основании проверки принадлежности сохранённых собственных фактов. Исправление свойств переводит затронутые собственные позиции в спор до явного подтверждения.
+`POST /api/v1/corrections/catalog` принимает `correct_properties`, `correct_identifier`, `retire_duplicate`, `retire_position_duplicate`, `relink_position`, `resolve_position_identity` и `link_same_event`. Команды используют текущую `expected_revision` и доказательства S2. При выводе Product-дубля каждая активная TI должна иметь доказанную эквивалентную форму, а затронутые позиции и соответствия требуют явных решений в той же команде. Ссылку позиции на новый TI подтверждают на основании проверки принадлежности сохранённых собственных фактов. При смене TI и исправлении её свойств прежние свидетельства поиска и связи кандидатов остаются доступны в истории. Оценка использует сведения, зарегистрированные после такой коррекции. Исправление свойств переводит затронутые собственные позиции в спор до явного подтверждения.
 
 `GET /api/v1/history?entity_type=position&id=...` читает общую историю позиции и доказанных дублей. Параметр `entity_type` также принимает `product`, `trade_item`, `event`, `offer` и `item`. Исходные события, назначения и решения доступны по сохранённым ID. Оценка использует текущую ревизию данных и не сохраняет отчёты. Для I5 остаются интегрированный прогон V01–V12 и оценка достаточности рабочего пути S2. Проверка полезности ведётся в #22.
 

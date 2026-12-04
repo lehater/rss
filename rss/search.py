@@ -38,11 +38,18 @@ def record_search(db: Connection, body: SearchInput) -> SearchWrite:
     return SearchWrite(evidence_id=evidence_id)
 
 
-def read_search(db: Connection, position_id=None, source=None) -> list[SearchRead]:
+def read_search(db: Connection, position_id=None, source=None, *, include_dismissed=True) -> list[SearchRead]:
+    query = "SELECT * FROM search_evidence"
+    if not include_dismissed:
+        query += " AS evidence LEFT JOIN search_evidence_dismissal AS dismissal ON dismissal.evidence_id = evidence.id"
+        rows = db.execute(query + " WHERE position_id = ? AND dismissal.evidence_id IS NULL ORDER BY evidence.id",
+                          (position_id,))
+    else:
+        rows = r.select_rows(db, query, position_id=position_id, source=source)
     return [
         SearchRead(evidence_id=row["id"], reported_at=row["reported_at"],
                    **SearchInput.model_validate_json(row["payload"]).model_dump())
-        for row in r.select_rows(db, "SELECT * FROM search_evidence", position_id=position_id, source=source)
+        for row in rows
     ]
 
 
@@ -108,7 +115,7 @@ def applicable_evidence(
                 for offer_id in offer_ids
             )
     applicable = []
-    for row in read_search(db, position_id=context.position_id):
+    for row in read_search(db, position_id=context.position_id, include_dismissed=False):
         if source_scope is not None and row.source not in source_scope:
             continue
         at = m.value_of(row.observed_at)

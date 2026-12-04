@@ -32,12 +32,15 @@ class ResolvePositionInput(CorrectionInput):
     position_id: m.ID
 
 
-class PositionDuplicateInput(CorrectionInput):
-    action: Literal["retire_position_duplicate"]
+class PositionDuplicateProof(m.Model):
     duplicate_position_id: m.ID
     surviving_position_id: m.ID
-    identity_state: c.PositionIdentity = "confirmed"
+    identity_state: c.PositionIdentity | None = None
     event_links: list[e.EventLinkProof] = Field(default_factory=list, max_length=64)
+
+
+class PositionDuplicateInput(CorrectionInput, PositionDuplicateProof):
+    action: Literal["retire_position_duplicate"]
 
 
 class TradeItemDuplicate(m.Model):
@@ -55,6 +58,7 @@ class RetireDuplicateInput(MasterCorrectionInput):
     surviving_product_id: m.ID
     trade_items: Annotated[list[TradeItemDuplicate], Field(min_length=1, max_length=64)]
     positions: list[RelinkPosition] = Field(default_factory=list, max_length=64)
+    position_duplicates: list[PositionDuplicateProof] = Field(default_factory=list, max_length=64)
 
 
 class CorrectPropertiesInput(MasterCorrectionInput):
@@ -164,8 +168,25 @@ def relink(db, correction_id, body):
         old = r.require_row(db, "trade_item", previous)
         if not same_trade_item(db, old, target):
             conflict("position_group_mismatch", "The new trade item conflicts with the established position group.")
+    if previous != body.ti_id:
+        dismiss_position_evidence(db, correction_id, body.position_id)
     record_position(db, correction_id, row, ti_id=body.ti_id, state="active", identity_state=body.identity_state)
     return [row["id"]]
+
+
+def dismiss_position_evidence(db, correction_id, position_id):
+    db.execute(
+        "INSERT INTO search_evidence_dismissal SELECT evidence.id, ? FROM search_evidence AS evidence"
+        " WHERE evidence.position_id = ? AND NOT EXISTS"
+        " (SELECT 1 FROM search_evidence_dismissal WHERE evidence_id = evidence.id)",
+        (correction_id, position_id),
+    )
+    db.execute(
+        "INSERT INTO candidate_link_dismissal SELECT candidate.id, ? FROM candidate_link AS candidate"
+        " WHERE candidate.position_id = ? AND NOT EXISTS"
+        " (SELECT 1 FROM candidate_link_dismissal WHERE candidate_id = candidate.id)",
+        (correction_id, position_id),
+    )
 
 
 def same_trade_item(db, left, right):
@@ -181,6 +202,19 @@ def same_trade_item(db, left, right):
     )
     # S2 proves that the differing reference code was never a distinct product.
     return all(item.result == "match" for item in [*properties, *forms])
+
+
+def require_consistent_position_group(db, survivor_id):
+    members = position_group(db, survivor_id)
+    if len(members) < 2:
+        return
+    trade_items = [
+        r.require_row(db, "trade_item", position_ti(db, r.require_row(db, "assortment_position", item)))
+        for item in members
+    ]
+    if any(not same_trade_item(db, trade_items[0], item) for item in trade_items[1:]):
+        conflict("position_group_mismatch", "The established position group has conflicting trade items.",
+                 position_id=survivor_id)
 
 
 def retire_position_duplicate(db, correction_id, body):
@@ -199,8 +233,13 @@ def retire_position_duplicate(db, correction_id, body):
             db, correction_id, row, ti_id=position_ti(db, row), state="retired",
             identity_state=c.position_state(db, member)[1], duplicate_of=survivor["id"],
         )
+    identity_state = body.identity_state
+    if identity_state is None:
+        states = (c.position_state(db, member)[1] for member in (survivor["id"], duplicate["id"]))
+        identity_state = "disputed" if "disputed" in states else "confirmed"
     record_position(db, correction_id, survivor, ti_id=target_ti["id"], state="active",
-                    identity_state=body.identity_state)
+                    identity_state=identity_state)
+    require_consistent_position_group(db, survivor["id"])
     group = position_group(db, survivor["id"])
     link_ids = []
     for proof in body.event_links:
@@ -234,8 +273,8 @@ def apply_identity_decisions(db, correction_id, body, affected):
                  decision_ids=sorted(missing))
     ids = []
     for decision in body.identity_decisions:
-        if decision.expected_revision != body.expected_revision or not decision.replaces or any(
-            replacement.decision_id not in affected for replacement in decision.replaces
+        if decision.expected_revision != body.expected_revision or not decision.replaces or not any(
+            replacement.decision_id in affected for replacement in decision.replaces
         ):
             conflict("invalid_dependent_decision", "Review only affected confirmations in this correction.")
         decision_id = identity.confirm_identity(db, decision).decision_id
@@ -259,8 +298,7 @@ def correct_properties(db, correction_id, body):
                    (after, manufacturer, mpn, row["id"]))
         db.execute("INSERT INTO product_correction VALUES (?, ?, NULL, ?, ?)",
                    (correction_id, row["id"], row["verified_properties"], after))
-        ti_ids = [ti["id"] for ti in r.select_rows(db, "SELECT id FROM trade_item", product_id=row["id"])
-                  if c.trade_item_status(db, ti["id"]) == "active"]
+        ti_ids = [ti["id"] for ti in r.select_rows(db, "SELECT id FROM trade_item", product_id=row["id"])]
     else:
         row = c.require_active_trade_item(db, body.ti_id)
         quantity, unit, package = r.verified_form_keys(body.form)
@@ -277,12 +315,17 @@ def correct_properties(db, correction_id, body):
         db.execute("INSERT INTO trade_item_correction VALUES (?, ?, NULL, NULL, ?, ?)",
                    (correction_id, row["id"], row["verified_form"], after))
         ti_ids = [row["id"]]
-    positions = []
-    for ti_id in ti_ids:
-        for row in active_positions(db, ti_id):
-            record_position(db, correction_id, row, ti_id=ti_id, state="active", identity_state="disputed")
-            positions.append(row["id"])
-    return positions, apply_identity_decisions(db, correction_id, body, set(dependent_decisions(db, ti_ids)))
+    position_ids = {
+        position_group(db, position["id"])[0] for ti_id in ti_ids for position in positions_for_ti(db, ti_id)
+        if c.position_state(db, position_group(db, position["id"])[0])[0] == "active"
+    }
+    for position_id in sorted(position_ids):
+        require_consistent_position_group(db, position_id)
+        row = r.require_row(db, "assortment_position", position_id)
+        dismiss_position_evidence(db, correction_id, position_id)
+        record_position(db, correction_id, row, ti_id=position_ti(db, row), state="active", identity_state="disputed")
+    active_tis = [ti_id for ti_id in ti_ids if c.trade_item_status(db, ti_id) == "active"]
+    return sorted(position_ids), apply_identity_decisions(db, correction_id, body, set(dependent_decisions(db, active_tis)))
 
 
 def retire_duplicate(db, correction_id, body):
@@ -302,6 +345,18 @@ def retire_duplicate(db, correction_id, body):
         if target["product_id"] != survivor["id"] or not same_trade_item(db, current[ti_id], target):
             conflict("different_trade_item", "Distinct product properties or pack forms cannot be merged.",
                      ti_id=ti_id, surviving_ti_id=target_id)
+    reviewed_positions, links = [], []
+    for proof in body.position_duplicates:
+        source = require_active_position(db, proof.duplicate_position_id)
+        target = require_active_position(db, proof.surviving_position_id)
+        if pairs.get(position_ti(db, source)) != position_ti(db, target):
+            conflict("position_target_mismatch", "Review the position duplicate against its surviving trade item.")
+        reviewed, saved_links = retire_position_duplicate(db, correction_id, PositionDuplicateInput(
+            action="retire_position_duplicate", expected_revision=body.expected_revision,
+            evidence=body.evidence, reason=body.reason, **proof.model_dump(),
+        ))
+        reviewed_positions.extend(reviewed)
+        links.extend(saved_links)
     positions = {row["id"]: ti_id for ti_id in pairs for row in active_positions(db, ti_id)}
     if set(positions) != {item.position_id for item in body.positions} or len(positions) != len(body.positions):
         conflict("positions_require_review", "Explicitly review each affected active position.",
@@ -321,7 +376,7 @@ def retire_duplicate(db, correction_id, body):
     db.execute("INSERT INTO product_correction VALUES (?, ?, ?, ?, NULL)",
                (correction_id, duplicate["id"], survivor["id"], duplicate["verified_properties"]))
     decisions = apply_identity_decisions(db, correction_id, body, set(dependent_decisions(db, pairs)))
-    return list(positions), decisions
+    return [*dict.fromkeys([*reviewed_positions, *positions])], decisions, links
 
 
 def correct_catalog(db, body):
@@ -337,6 +392,7 @@ def correct_catalog(db, body):
             row = require_active_position(db, body.position_id)
             ti_id = position_ti(db, row)
             c.require_active_trade_item(db, ti_id)
+            require_consistent_position_group(db, row["id"])
             record_position(db, correction_id, row, ti_id=ti_id, state="active", identity_state="confirmed")
             positions = [row["id"]]
         case PositionDuplicateInput():
@@ -344,7 +400,7 @@ def correct_catalog(db, body):
         case CorrectPropertiesInput():
             positions, decisions = correct_properties(db, correction_id, body)
         case RetireDuplicateInput():
-            positions, decisions = retire_duplicate(db, correction_id, body)
+            positions, decisions, links = retire_duplicate(db, correction_id, body)
     return CorrectionWrite(
         correction_id=correction_id, decision_ids=decisions, event_link_ids=links,
         positions=[r.position_read(db, r.require_row(db, "assortment_position", item)) for item in positions],

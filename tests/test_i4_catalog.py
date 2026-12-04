@@ -150,3 +150,84 @@ def test_relinked_target_cannot_be_readmitted_or_retired_under_active_position(s
     })
     assert rejected["error"]["code"] == "position_exists"
     assert history(world, "position", position["position_id"])["assortment_decisions"][0]["original_ti_id"] == duplicate_ti
+
+
+def test_duplicate_merge_requires_explicit_resolution_of_prior_dispute(scenario):
+    world, database = scenario
+    _, _, duplicate = seed_legacy_duplicate(world, database, separate_position=True)
+    survivor = world.positions["A09"]["position_id"]
+    world.write("/assortment/decisions", {
+        "action": "dispute_identity", "position_id": survivor, "reason": "Synthetic unresolved identity",
+        "evidence": evidence("synthetic:prior-dispute"),
+    }, guard=True)
+    saved = world.write("/corrections/catalog", correction(
+        world.revision, "retire_position_duplicate", duplicate_position_id=duplicate, surviving_position_id=survivor,
+    ))
+    assert saved["positions"][0]["identity_state"] == "disputed"
+    check_row(position_result(world, "A09"), None, None, 0)
+
+
+def test_relink_keeps_preceding_search_and_candidates_as_history(scenario):
+    from tests.scenario_i1 import admission
+    from tests.scenario_i2 import event_scope
+
+    world, _ = scenario
+    survivor = world.positions["A09"]["position_id"]
+    untouched = world.add_offer("A09-candidate", "12")
+    candidate = world.write("/identity/candidates", {
+        "position_id": survivor, "offer_id": untouched["offer_id"],
+        "scope": event_scope(untouched["events"][0]["event_id"]), "evidence": evidence("synthetic:previous-candidate"),
+    })
+    search = world.write("/search-evidence", {
+        "position_id": survivor, "source": "synthetic-other-store", "observed_at": known(NEWER),
+        "context": {key: value for key, value in world.payload["positions"][0].items() if key != "position_id"},
+        "outcome": "not_found", "evidence": evidence("synthetic:search-for-previous-product"),
+    })
+    before = position_result(world, "A09")
+    assert before["search_evidence_ids"] == [search["evidence_id"]]
+    assert candidate["candidate_id"] in {item for offer in before["offer_assessments"] for item in offer["candidate_ids"]}
+    target = world.write("/catalog/admissions", admission(world.revision, mpn="synthetic-new-product"))
+    saved = world.write("/corrections/catalog", correction(
+        world.revision, "relink_position", position_id=survivor, ti_id=target["ti_id"], identity_state="confirmed",
+    ))
+    after = position_result(world, "A09")
+    assert after["search_evidence_ids"] == [] and after["offer_assessments"] == []
+    trail = history(world, "position", survivor)
+    assert trail["candidate_ids"] == [candidate["candidate_id"]]
+    assert trail["search_evidence"][0]["evidence_id"] == search["evidence_id"]
+    [change] = trail["catalog_corrections"]
+    assert change["correction_id"] == saved["correction_id"]
+    assert change["dismissed_candidate_ids"] == [candidate["candidate_id"]]
+    assert change["dismissed_search_evidence_ids"] == [search["evidence_id"]]
+
+
+def test_form_correction_checks_retired_alias_dependents(scenario):
+    from tests.scenario_i1 import trade_item
+
+    world, database = scenario
+    _, duplicate_ti, duplicate = seed_legacy_duplicate(world, database, separate_position=True)
+    survivor = world.positions["A09"]["position_id"]
+    world.write("/corrections/catalog", correction(
+        world.revision, "retire_position_duplicate", duplicate_position_id=duplicate, surviving_position_id=survivor,
+    ))
+    error = request(world.client, "POST", "/corrections/catalog", 409, correction(
+        world.revision, "correct_properties", ti_id=duplicate_ti, form=trade_item("2", "pack"),
+    ))
+    assert error["error"]["code"] == "position_group_mismatch"
+    [item] = history(world, "trade_item", duplicate_ti)["trade_items"]
+    assert item["package_form"] == known("single")
+
+
+def test_catalog_and_position_duplicates_can_retire_atomically(scenario):
+    world, database = scenario
+    product_id, ti_id, duplicate = seed_legacy_duplicate(world, database, separate_position=True)
+    survivor = world.positions["A09"]["position_id"]
+    command = master_merge(world, "A09", product_id, ti_id, with_position=False)
+    command["position_duplicates"] = [{"duplicate_position_id": duplicate, "surviving_position_id": survivor}]
+    saved = world.write("/corrections/catalog", command)
+    [change] = history(world, "position", survivor)["catalog_corrections"]
+    assert change["correction_id"] == saved["correction_id"]
+    assert change["products"][0]["product_id"] == product_id
+    assert change["trade_items"][0]["ti_id"] == ti_id
+    assert {row["position_id"] for row in change["positions"]} == {survivor, duplicate}
+    check_row(position_result(world, "A09"), 11, 10, 1)
