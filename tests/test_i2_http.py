@@ -17,7 +17,7 @@ from tests.scenario_i2 import (
 def client(tmp_path):
     db_path = tmp_path / "i2.sqlite3"
     migrate(db_path)
-    with TestClient(create_app(db_path)) as http:
+    with TestClient(create_app(db_path), base_url="http://127.0.0.1") as http:
         yield http
 
 

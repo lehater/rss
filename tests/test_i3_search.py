@@ -53,7 +53,7 @@ def test_condition_satisfaction_resolves_applicable_evidence(records, at, expect
 def world(tmp_path):
     db_path = tmp_path / "i3-search.sqlite3"
     migrate(db_path)
-    with TestClient(create_app(db_path)) as client:
+    with TestClient(create_app(db_path), base_url="http://127.0.0.1") as client:
         yield Scenario(client, own=False)
 
 

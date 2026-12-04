@@ -1,0 +1,44 @@
+{
+  "name": "rss-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": "26.13.1",
+    "npm": "11.20.0"
+  },
+  "packageManager": "npm@11.20.0",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src",
+    "lint:boundaries": "steiger src",
+    "test:boundaries": "node scripts/test-boundaries.mjs",
+    "test:transport": "node --test scripts/test-transport.mjs",
+    "test:browser": "playwright test",
+    "schema:generate": "node scripts/schema.mjs",
+    "schema:check": "node scripts/schema.mjs --check"
+  },
+  "dependencies": {
+    "antd": "6.7.2",
+    "openapi-fetch": "0.17.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "7.18.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@feature-sliced/steiger-plugin": "0.8.2",
+    "@playwright/test": "1.65.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.16.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "openapi-typescript": "7.13.0",
+    "steiger": "0.10.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0",
+    "vite": "8.4.1"
+  }
+}

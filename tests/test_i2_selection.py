@@ -19,7 +19,7 @@ RECENT = "2026-01-04T10:00:00+00:00"
 def comparison(tmp_path):
     database = tmp_path / "rss.sqlite3"
     migrate(database)
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         _, payload, initial = run_scenario(client)
         payload["evaluation_at"] = T
         yield client, payload, initial
