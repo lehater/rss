@@ -71,7 +71,6 @@ def _proof_count(report: m.ObservationReport) -> int:
         report.context.evidence, report.context.scope.evidence,
         report.price_facts.ordinary.evidence, report.price_facts.conditional.evidence,
         report.price_facts.delivery_evidence,
-        report.price_facts.quantity_evidence,
     ))
 
 
@@ -107,7 +106,9 @@ def read_resolutions(db: Connection, event_id: str) -> list[m.ObservationResolut
     ]
 
 
-def effective_reports(db: Connection, event: m.EventRead) -> list[m.ReportRead]:
+def effective_reports(
+    db: Connection, event: m.EventRead, *, keep_agreeing: bool = False,
+) -> list[m.ReportRead]:
     active = _current_resolution(db, event.event_id)
     if active is not None:
         if active["selected_report_id"] is None:
@@ -119,7 +120,7 @@ def effective_reports(db: Connection, event: m.EventRead) -> list[m.ReportRead]:
             if report.report_id not in covered and not reports_agree(report.report, selected.report)
         )]
 
-    if len(event.reports) < 2:
+    if keep_agreeing or len(event.reports) < 2:
         return event.reports
     first = event.reports[0].report
     if all(reports_agree(first, report.report) for report in event.reports[1:]):

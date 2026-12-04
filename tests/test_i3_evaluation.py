@@ -247,3 +247,65 @@ def test_v07_incomplete_context_blocks_even_partial_reference(client, changes, p
     assert result["status"] == "undefined"
     assert problem in codes(result)
     assert_offer_reason(result, offer_id, problem)
+
+
+def test_v03_agreeing_reports_select_proof_for_the_requested_price(client):
+    world = Scenario(client, own=False)
+    offer_id = world.offer("agreeing-reports")
+    ordinary = world.observed("offer", offer_id, "one-event", "12")
+    prices = ordinary["report"]["price_facts"]
+    prices["conditional"] = {"amount": known("9"), "basis": known("whole_acquisition")}
+    prices["discount_condition"] = known(CARD)
+    first = world.write("/observations", ordinary)
+    world.decision(offer_id, event_scope(first["event_id"]))
+
+    conditional = deepcopy(ordinary)
+    prices = conditional["report"]["price_facts"]
+    del prices["ordinary"]["evidence"]
+    prices["conditional"]["evidence"] = evidence("synthetic:only-conditional-price-proven")
+    prices["quantity_evidence"] = evidence("synthetic:already-known-quantity")
+    repeat = world.write("/observations", conditional, status=200)
+    assert repeat["outcome"] == "updated" and repeat["event_id"] == first["event_id"]
+
+    result = world.compare()
+    cost(result, 12, 1)
+    [basis] = result["offer_assessments"]
+    assert basis["selected_report_id"] == first["report_id"]
+    assert set(basis["report_ids"]) == {first["report_id"], repeat["report_id"]}
+
+    context = {
+        **world.context, "price_mode": known("conditional"),
+        "discount_eligibility": [{
+            "condition": CARD, "satisfied": known(True), "scope": world.context["scope"],
+            "effective_from": "2026-01-03T00:00:00Z", "effective_to": "2026-01-04T00:00:00Z",
+            "evidence": evidence("synthetic:holds-card"),
+        }],
+    }
+    result = world.compare(context=context)
+    cost(result, 9, 1)
+    assert result["offer_assessments"][0]["selected_report_id"] == repeat["report_id"]
+
+
+def test_v03_agreeing_repeat_without_scope_proof_does_not_hide_proven_other_region(client):
+    world = Scenario(client)
+    offer_id = world.offer("different-region")
+    inside = world.event("offer", offer_id, "in-requested-region", "8")
+    other_scope = {**world.context["scope"], "location_scope": known({"kind": "exact", "key": "other-region"})}
+    outside = world.observed(
+        "offer", offer_id, "in-other-region", "12",
+        moment="2026-01-03T11:00:00+00:00", scope=other_scope,
+    )
+    other = world.write("/observations", outside)
+    world.decision(offer_id, event_scope(inside["event_id"], other["event_id"]))
+    cost(world.compare(), 8, 1)
+
+    weaker_repeat = deepcopy(outside)
+    del weaker_repeat["report"]["context"]["scope"]["evidence"]
+    repeat = world.write("/observations", weaker_repeat, status=200)
+    assert repeat["outcome"] == "updated"
+    result = world.compare()
+    cost(result, 8, 1)
+    [basis] = result["offer_assessments"]
+    assert basis["selected_report_id"] == inside["report_id"]
+    assert {"different_context"} <= codes(basis)
+    assert repeat["report_id"] in basis["report_ids"]

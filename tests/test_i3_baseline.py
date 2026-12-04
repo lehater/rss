@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 from rss import evaluation
 from rss.api import create_app
 from rss.storage import migrate
-from tests.scenario_i1 import request, result_number
+from tests.scenario_i1 import known, request, result_number
 from tests.scenario_i3 import Baseline, run_scenario, seed_baseline
 
 
@@ -17,7 +17,15 @@ def database(tmp_path):
 
 def test_v01_canonical_ten_position_baseline(database):
     with TestClient(create_app(database)) as client:
-        run_scenario(client)
+        world, ordinary = run_scenario(client)
+        [a03] = [row for row in ordinary["positions"] if row["position_id"] == world.positions["A03"]["position_id"]]
+        conditional = {**a03["context"], "price_mode": known("conditional")}
+        [recalculated] = world.evaluate({**world.payload, "positions": [conditional]})["positions"]
+        assert result_number(recalculated["own_cost"]) == result_number(recalculated["reference"]) == 10
+        assert result_number(recalculated["delta_pct"]) == 0
+        assert recalculated["significant"] is False
+        assert recalculated["own_basis"]["event_id"] == a03["own_basis"]["event_id"]
+        assert recalculated["offer_assessments"][0]["event_id"] == a03["offer_assessments"][0]["event_id"]
 
 
 def test_v01_evaluation_keeps_one_snapshot_across_position_reads(database, monkeypatch):

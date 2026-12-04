@@ -46,8 +46,9 @@ def read_search(db: Connection, position_id=None, source=None) -> list[SearchRea
     ]
 
 
-def _context_covers(
+def _search_applies(
     search: m.SearchContext, searched_at: datetime, request: m.PositionContext, evaluation_at: datetime,
+    *, found: bool,
 ) -> bool:
     mode = m.value_of(search.price_mode)
     if mode is None or mode != m.value_of(request.price_mode):
@@ -63,9 +64,15 @@ def _context_covers(
     if any(value is None for value in limits):
         return False
     search_min, request_min, request_max, search_max = map(Fraction, limits)
-    if not 0 < search_min <= request_min <= request_max <= search_max:
-        return False
-    if scope_problem(search.scope, request.scope) is not None:
+    # A positive report proves a match somewhere in its stated scope. A negative
+    # report can cover a subset of the scope that was searched.
+    if found:
+        quantity_matches = 0 < request_min <= search_min <= search_max <= request_max
+        scope_matches = scope_problem(request.scope, search.scope) is None
+    else:
+        quantity_matches = 0 < search_min <= request_min <= request_max <= search_max
+        scope_matches = scope_problem(search.scope, request.scope) is None
+    if not quantity_matches or not scope_matches:
         return False
     if mode == "ordinary":
         return True
@@ -82,7 +89,7 @@ def _context_covers(
 def applicable_evidence(
     db: Connection, context: m.PositionContext, evaluation_at: datetime,
     source_scope: list[str] | None, assessments: list[m.CostBasis],
-) -> list[tuple[str, str]]:
+) -> list[SearchRead]:
     # A recorded candidate or applicable price is evidence of a found offer. Never
     # describe an already found candidate as absent on its source.
     found_sources = set()
@@ -100,7 +107,7 @@ def applicable_evidence(
                 ).fetchone()["source"]
                 for offer_id in offer_ids
             )
-    covered_not_found = []
+    applicable = []
     for row in read_search(db, position_id=context.position_id):
         if source_scope is not None and row.source not in source_scope:
             continue
@@ -108,10 +115,12 @@ def applicable_evidence(
         if at is None:
             continue
         searched_at = datetime.fromisoformat(at)
-        if searched_at > evaluation_at or not _context_covers(row.context, searched_at, context, evaluation_at):
+        found = row.outcome == "found"
+        if searched_at > evaluation_at or not _search_applies(
+            row.context, searched_at, context, evaluation_at, found=found,
+        ):
             continue
-        if row.outcome == "found":
+        if found:
             found_sources.add(row.source)
-        else:
-            covered_not_found.append((row.evidence_id, row.source))
-    return [(evidence_id, source) for evidence_id, source in covered_not_found if source not in found_sources]
+        applicable.append(row)
+    return [row for row in applicable if row.outcome == "found" or row.source not in found_sources]

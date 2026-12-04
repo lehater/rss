@@ -436,6 +436,7 @@ class CostBasis(Model):
     offer_relation_ids: list[ID] = Field(default_factory=list)
     candidate_ids: list[ID] = Field(default_factory=list)
     event_id: ID | None = None
+    selected_report_id: ID | None = None
     related_event_ids: list[ID] = Field(default_factory=list)
     report_ids: list[ID] = Field(default_factory=list)
     identity_decision_ids: list[ID] = Field(default_factory=list)

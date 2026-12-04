@@ -65,11 +65,14 @@ def store_search(world, context, *, source="synthetic-source", at=T0, outcome="n
     })["evidence_id"]
 
 
-def assert_search_ids(result, ids):
-    assert sorted(result["search_evidence_ids"]) == sorted(ids)
+def assert_search_ids(result, ids, *, found=()):
+    assert sorted(result["search_evidence_ids"]) == sorted([*ids, *found])
     assert sorted(
         reason["related_ids"] for reason in result["reasons"] if reason["code"] == "not_found_in_reported_scope"
     ) == [[result["position_id"], evidence_id] for evidence_id in sorted(ids)]
+    assert sorted(
+        reason["related_ids"] for reason in result["reasons"] if reason["code"] == "found_in_reported_scope"
+    ) == [[result["position_id"], evidence_id] for evidence_id in sorted(found)]
 
 
 def test_v07_conditional_search_matches_normalized_scopes_and_respective_times(world):
@@ -154,5 +157,40 @@ def test_v07_search_respects_time_source_and_found_ordinary_evidence(world):
     [position] = response["data"]["positions"]
     assert_search_ids(position, [search_id])
 
-    store_search(world, ordinary, source=source, at=EVALUATION_AT, outcome="found")
-    assert_search_ids(world.compare(), [other_search_id])
+    found = store_search(world, ordinary, source=source, at=EVALUATION_AT, outcome="found")
+    assert_search_ids(world.compare(), [other_search_id], found=[found])
+
+
+def test_v07_found_in_part_of_request_supersedes_absence_for_whole_request(world):
+    broad = {
+        **world.context, "quantity_max": known("60"),
+        "scope": {**world.context["scope"], "location_scope": known({"kind": "any"})},
+    }
+    search_id = store_search(world, broad)
+    found = store_search(world, world.context, at=CHANGE, outcome="found")
+    assert_search_ids(world.compare(context=broad), [], found=[found])
+    result = world.compare(context={**broad, "quantity_min": known("2")})
+    assert_search_ids(result, [search_id])
+
+
+def test_v07_found_in_broader_search_does_not_establish_a_match_in_narrow_request(world):
+    search_id = store_search(world, world.context)
+    broad = {**world.context, "quantity_max": known("60")}
+    store_search(world, broad, at=CHANGE, outcome="found")
+    assert_search_ids(world.compare(), [search_id])
+
+
+def test_v07_standalone_found_evidence_remains_visible_without_a_price_fact(world):
+    found = store_search(world, world.context, outcome="found")
+    result = world.compare()
+    assert_search_ids(result, [], found=[found])
+    assert result["reference"] is None
+    assert all(reason["code"] != "no_collected_evidence" for reason in result["reasons"])
+
+
+def test_v07_unsupported_common_measure_cannot_support_a_search_conclusion(world):
+    context = {**world.context, "common_unit": known("kg")}
+    store_search(world, context)
+    result = world.compare(context=context)
+    assert_search_ids(result, [])
+    assert "context_incomplete" in {reason["code"] for reason in result["reasons"]}

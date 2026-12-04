@@ -69,10 +69,15 @@ def select_latest(
     for row in rows:
         event = event_read(db, row)
         selection.events.append(event)
-        effective = effective_reports(db, event)
+        effective = effective_reports(db, event, keep_agreeing=True)
         # An explicitly unresolved event can still affect ordering at the times originally reported.
-        conflicted = len(effective) != 1
-        for report in effective or event.reports:
+        conflicted = not effective or any(
+            not reports_agree(effective[0].report, report.report) for report in effective[1:]
+        )
+        reports = effective or event.reports
+        if not conflicted:
+            reports = [report for report in reports if report.report.context.scope.evidence] or reports
+        for report in reports:
             problem = scope_problem(report.report.context.scope, context.scope)
             observed_at = m.value_of(report.report.observed_at)
             moment = datetime.fromisoformat(observed_at) if observed_at is not None else None
@@ -108,5 +113,5 @@ def select_latest(
     elif latest and any(not reports_agree(latest[0].report.report, fact.report.report) for fact in latest[1:]):
         selection.blocker = ("event_conflict", fact_ids(latest))
     else:
-        selection.latest = latest
+        selection.latest = [fact for fact in latest if fact.context_problem is None] or latest
     return selection

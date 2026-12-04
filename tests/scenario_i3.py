@@ -111,12 +111,15 @@ class Baseline:
             "discount_eligibility": [discount_eligibility()] if label == "A03" else [],
         })
         if label != "A08":
-            position["own_event"] = self.add_observation(label, "position", position["position_id"], "own", "10")
+            position["own_event"] = self.add_observation(
+                label, "position", position["position_id"], "own", "10",
+                conditional_price="10" if label == "A03" else None,
+            )
 
     def add_observation(
         self, label, kind, subject_id, key, price, *, moment=AT, form="single", q="1", n="1",
         quantity="1", delivery="0", availability="available", retail_kind="retail",
-        price_basis="whole_acquisition", price_reference="quoted-price", discount=False,
+        price_basis="whole_acquisition", price_reference="quoted-price", conditional_price=None,
     ):
         body = observation(
             kind, subject_id, form=form, q=q, n=n, quantity=quantity, price=price, delivery=delivery,
@@ -145,9 +148,9 @@ class Baseline:
         price_facts["delivery_evidence"] = evidence(
             prefix + ("/delivery-for-whole-acquisition" if delivery is not None else "/mandatory-delivery-unpriced")
         )
-        if discount:
+        if conditional_price is not None:
             price_facts["conditional"] = {
-                "amount": known("9"), "basis": known("whole_acquisition"),
+                "amount": known(conditional_price), "basis": known("whole_acquisition"),
                 "evidence": evidence(prefix + "/price-with-card"),
             }
             price_facts["discount_condition"] = known(DISCOUNT)
@@ -210,7 +213,7 @@ def seed_baseline(client):
     world.add_offer("A02-bulk", "6000", n="100", quantity="100", delivery="500")
     world.confirm("A02-bulk")
 
-    world.add_offer("A03", "12", delivery="1", discount=True)
+    world.add_offer("A03", "12", delivery="1", conditional_price="9")
     world.confirm("A03")
 
     x = world.add_offer("A04-X", "8", moment="2026-01-02T12:00:00+00:00")

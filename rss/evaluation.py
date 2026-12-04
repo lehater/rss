@@ -30,6 +30,7 @@ MESSAGES = {
     "discount_not_applicable": "Evidence shows the observed discount condition is not satisfied.",
     "different_context": "The recorded acquisition scope differs from the request.",
     "event_conflict": "Conflicting reports could change the selected observation.",
+    "found_in_reported_scope": "A recorded search found an offer in at least part of the requested scope.",
     "future_observation": "The observation occurs after the evaluation moment.",
     "identifier_assignment_conflict": "The reported identifier conflicts with established identity evidence.",
     "identifier_scheme_unsupported": "The identifier scheme is unsupported.",
@@ -278,14 +279,21 @@ def set_cost(
     basis: m.CostBasis, selection: Selection, context: m.PositionContext, ti: m.TradeItemRead,
     evaluation_at: datetime,
 ) -> Fraction | None:
-    acquisition, cost, problem = cost_inputs(context, selection.latest[0].report.report, ti, evaluation_at)
-    if problem is not None:
-        basis.reasons.append(reason(problem, "event", *fact_ids(selection.latest)))
-        return None
-    basis.result = "used"
-    basis.acquisition = acquisition
-    basis.cost = result_number(cost)
-    return cost
+    # Agreeing reports may document different aspects. Use one report that proves
+    # the selected price for this purchase without borrowing proof from another.
+    failures = []
+    for fact in selection.latest:
+        acquisition, cost, problem = cost_inputs(context, fact.report.report, ti, evaluation_at)
+        if problem is not None:
+            failures.append(reason(problem, "event", *fact.ids))
+            continue
+        basis.event_id, basis.selected_report_id = fact.ids
+        basis.result = "used"
+        basis.acquisition = acquisition
+        basis.cost = result_number(cost)
+        return cost
+    basis.reasons.extend(failures)
+    return None
 
 
 def assess_own(
@@ -476,9 +484,13 @@ def evaluate_position(
     delta = None
     significant = None
     reasons = list(own_basis.reasons) if own_cost is None else []
-    search_evidence = applicable_evidence(db, context, evaluation_at, body.external_sources, assessments)
-    reasons.extend(reason("not_found_in_reported_scope", "position", context.position_id, evidence_id)
-                   for evidence_id, _ in search_evidence)
+    search_evidence = []
+    if request_context_problem(context) is None:
+        search_evidence = applicable_evidence(db, context, evaluation_at, body.external_sources, assessments)
+    reasons.extend(
+        reason(f"{row.outcome}_in_reported_scope", "position", context.position_id, row.evidence_id)
+        for row in search_evidence
+    )
     aggregate = m.value_of(body.aggregate)
     if not eligible_costs:
         reasons.append(reason("no_eligible_offers", "position", context.position_id))
@@ -520,7 +532,7 @@ def evaluate_position(
         eligible_offer_count=len(eligible_costs),
         own_basis=own_basis,
         offer_assessments=assessments,
-        search_evidence_ids=[evidence_id for evidence_id, _ in search_evidence],
+        search_evidence_ids=[row.evidence_id for row in search_evidence],
         reasons=reasons,
         reference_note="One eligible offer." if reference is not None and len(eligible_costs) == 1 else None,
     )
