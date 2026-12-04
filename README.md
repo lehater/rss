@@ -14,7 +14,9 @@ Backend первого среза [#21](https://github.com/lehater/rss/issues/21
 
 [Architecture / Detailed Design v0.1](docs/architecture-design.md) — ACCEPTED: архитектура backend, хранение, HTTP API и план реализации первого среза (#21).
 
-[Frontend Concept v0.1](docs/frontend-concept.md) — согласованные принципы компоновки и взаимодействия пользовательского интерфейса; выбор реализации предстоит.
+[Frontend Concept v0.1](docs/frontend-concept.md) — согласованные принципы компоновки и взаимодействия пользовательского интерфейса.
+
+[Frontend Architecture v0.1](docs/frontend-architecture.md) — PROPOSED: архитектура frontend, инженерные практики и объём первого пользовательского инкремента (#21); реализация предстоит.
 
 ## Как начать работу
 
