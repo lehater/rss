@@ -228,5 +228,24 @@ def check_v12(world):
     path_marker = MARKER * 12
     check_private_response(client.post(f"/api/v1/catalog/trade-items/{path_marker}/retirement",
                                        params={"probe": MARKER}, json={"reason": MARKER}), 422, "invalid_request")
-    assert client.get("/openapi.json").status_code == 200
-    assert client.get("/docs").status_code == client.get("/redoc").status_code == 404
+    schema = client.get("/openapi.json")
+    assert schema.status_code == 200
+    assert "/docs" not in schema.json()["paths"]
+    assert "servers" not in schema.json()
+    docs = client.get("/docs")
+    assert docs.status_code == 200
+    assert '"validatorUrl": null' in docs.text
+    assert "url: '/openapi.json'" in docs.text
+    assert "connect-src 'self'" in docs.headers["content-security-policy"]
+    for asset, media_type in (
+        ("swagger-ui-bundle.js", "javascript"),
+        ("swagger-ui.css", "text/css"),
+        ("favicon-32x32.png", "image/png"),
+    ):
+        url = f"/swagger-ui/{asset}"
+        assert f'"{url}"' in docs.text
+        response = client.get(url)
+        assert response.status_code == 200
+        assert media_type in response.headers["content-type"]
+        assert response.content
+    assert client.get("/redoc").status_code == 404

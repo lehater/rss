@@ -56,7 +56,7 @@ def check_corrections():
     print("V04 HTTP: A05 late confirmation = 11/+10%, original observation remains unchanged")
     print("V09 HTTP: A09 11/+10% → disputed → 12/+20%, one vote; rollback and stale revision verified")
     print(f"V11 HTTP: ten positions and history identical after restart at revision {world.revision}; A01 median = 12/+20%")
-    print("V12 HTTP: marker absent from 422/409/500 responses and server output; OpenAPI local, docs disabled")
+    print("V12 HTTP: marker absent from 422/409/500 responses and server output; OpenAPI and Swagger UI local, ReDoc disabled")
 
 
 def original_tables(path, version, names=None):

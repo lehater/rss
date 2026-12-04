@@ -77,7 +77,8 @@ def main():
         )
         with serve(data_dir) as client:
             assert client.get("/openapi.json").status_code == 200
-            assert client.get("/docs").status_code == client.get("/redoc").status_code == 404
+            assert client.get("/docs").status_code == 200
+            assert client.get("/redoc").status_code == 404
             check_failed_write(data_dir, client, marker)
             stale = request(client, "POST", "/catalog/admissions", 409, admission(1, reference=marker))
             assert stale["error"]["code"] == "stale_revision" and marker not in str(stale)
