@@ -1,6 +1,6 @@
 # Retail Business Research
 
-Статус: RESEARCH / PROPOSED.
+Статус: RESEARCH / ACCEPTED. Принята исследовательская программа, не ее будущие выводы и не продуктовые решения.
 
 ## Назначение
 
