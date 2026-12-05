@@ -213,4 +213,5 @@ strace -f -e trace=socket,bind,listen,connect,accept,accept4,getsockname,getpeer
 
 ## Исследования
 
+- [Retail Business Research — исследование управления малым розничным бизнесом](docs/research/retail-business/README.md) — RESEARCH, карта R01–R10, начало #75.
 - [Product Master Data — предметная основа каталога и товарной идентичности](docs/research/product-master-data.md) — RESEARCH / ACCEPTED, #55.
