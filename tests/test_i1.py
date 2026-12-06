@@ -18,14 +18,14 @@ def database(tmp_path: Path):
 
 
 def test_a02_positive_http_path_and_schema_replay(database):
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         assert client.get("/openapi.json").status_code == 200
         assert client.get("/docs").status_code == 200
         assert client.get("/redoc").status_code == 404
         revision, payload, expected = run_scenario(client)
 
     migrate(database)
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         assert evaluate(client, payload, revision) == expected
 
 
@@ -38,13 +38,13 @@ def test_incomplete_database_cannot_start_even_with_current_version(database, da
         db.execute(damage)
 
     with pytest.raises(StorageConfigurationError, match="schema is incomplete"):
-        with TestClient(create_app(database)):
+        with TestClient(create_app(database), base_url="http://127.0.0.1"):
             pytest.fail("The server accepted a partial schema")
 
 
 def test_structural_errors_do_not_echo_inputs(database):
     marker = "RSS-SYNTHETIC-private-marker"
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         response = client.post(
             "/api/v1/price-evaluations",
             params={"synthetic": marker},
@@ -65,7 +65,7 @@ def test_structural_errors_do_not_echo_inputs(database):
 
 
 def test_unknown_local_read_filters_return_404(database):
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         for path in (
             "/catalog?id=synthetic-missing", "/assortment?id=synthetic-missing",
             "/external/items?id=synthetic-missing", "/external/offers?id=synthetic-missing",
@@ -80,7 +80,7 @@ def test_unknown_local_read_filters_return_404(database):
 
 
 def test_two_writes_with_same_revision_commit_only_once(database):
-    with TestClient(create_app(database)) as client, ThreadPoolExecutor(2) as pool:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client, ThreadPoolExecutor(2) as pool:
         start = Barrier(2, timeout=5)
 
         def submit(mpn):
@@ -97,7 +97,7 @@ def test_two_writes_with_same_revision_commit_only_once(database):
 
 
 def test_snapshot_stays_consistent_while_http_writer_commits(database):
-    with TestClient(create_app(database)) as client, connection(database) as reader:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client, connection(database) as reader:
         assert reader.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         with transaction(reader):
             before = revision(reader)
@@ -112,7 +112,7 @@ def test_snapshot_stays_consistent_while_http_writer_commits(database):
 
 
 def test_conflicting_own_identity_does_not_leave_external_reference(database):
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         before, payload, result = run_scenario(client)
         conflict = observation(
             "position", result["position_id"], form="single", q="1", n="1",

@@ -1,0 +1,35 @@
+body {
+  margin: 0;
+  background: #f5f7f8;
+}
+
+.app-shell {
+  min-height: 100vh;
+}
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding-inline: 24px;
+  background: #123631;
+}
+
+.app-brand {
+  color: white;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.app-sider {
+  border-inline-end: 1px solid #e8ebec;
+}
+
+.workspace {
+  min-width: 0;
+  padding: clamp(16px, 3vw, 40px);
+}
+
+.route-progress {
+  margin-bottom: 12px;
+}

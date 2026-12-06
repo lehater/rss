@@ -6,10 +6,11 @@ from typing import Literal
 from fastapi import APIRouter, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import TypeAdapter
 from starlette.exceptions import HTTPException
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import models as m
 from . import records as r
@@ -24,6 +25,15 @@ from . import offer_relations as f
 from . import search
 from .evaluation import evaluate
 from .storage import advance_revision, connection, revision, schema_version, transaction, verify_schema
+
+
+API_PREFIX = "/api/v1"
+UI_PREFIX = "/ui"
+UI_CSP = (
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+)
 
 
 class ExternalItemInput(m.ExternalItemSpec):
@@ -101,6 +111,21 @@ def create_app(db_path: Path) -> FastAPI:
 
     app.mount("/swagger-ui", StaticFiles(directory=Path(__file__).with_name("swagger_ui")), name="swagger-ui")
 
+    ui_dist = Path(__file__).with_name("ui_dist")
+    ui_installed = (ui_dist / "index.html").is_file() and (ui_dist / "assets").is_dir()
+
+    if ui_installed:
+        @app.get(UI_PREFIX, include_in_schema=False)
+        async def ui_entry():
+            return RedirectResponse(f"{UI_PREFIX}/")
+
+        app.mount(UI_PREFIX, StaticFiles(directory=ui_dist, html=True), name="ui")
+    else:
+        @app.get(UI_PREFIX, include_in_schema=False)
+        @app.get(f"{UI_PREFIX}/", include_in_schema=False)
+        async def missing_ui():
+            return error_response(404, "ui_not_built", "Build the frontend to enable the RSS UI.")
+
     @app.get("/docs", include_in_schema=False)
     async def swagger_ui():
         response = get_swagger_ui_html(
@@ -120,6 +145,11 @@ def create_app(db_path: Path) -> FastAPI:
     @app.middleware("http")
     async def sanitize_internal_errors(request: Request, call_next):
         try:
+            api_request = request.scope["path"].startswith(f"{API_PREFIX}/")
+            if api_request and request.method not in ("GET", "HEAD", "OPTIONS"):
+                origins = request.headers.getlist("origin")
+                if origins and origins != [f"{request.url.scheme}://{request.url.netloc}"]:
+                    return error_response(403, "cross_origin_write", "Write requests must come from the RSS origin.")
             return await call_next(request)
         except sqlite3.OperationalError as exc:
             code = getattr(exc, "sqlite_errorcode", None)
@@ -128,6 +158,21 @@ def create_app(db_path: Path) -> FastAPI:
         except Exception:
             pass
         return error_response(500, "internal_error", "The operation could not be completed.")
+
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]"], www_redirect=False,
+    )
+
+    @app.middleware("http")
+    async def browser_headers(request: Request, call_next):
+        response = await call_next(request)
+        path = request.scope["path"]
+        if path == API_PREFIX or path.startswith(f"{API_PREFIX}/"):
+            response.headers["Cache-Control"] = "no-store"
+        if path == UI_PREFIX or path.startswith(f"{UI_PREFIX}/"):
+            response.headers["Content-Security-Policy"] = UI_CSP
+            response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, exc: RequestValidationError):
@@ -145,7 +190,7 @@ def create_app(db_path: Path) -> FastAPI:
         )
 
     router = APIRouter(
-        prefix="/api/v1",
+        prefix=API_PREFIX,
         responses={code: {"model": m.ErrorResponse} for code in (404, 409, 422, 500, 503)},
     )
 

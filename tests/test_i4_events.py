@@ -12,7 +12,7 @@ from tests.scenario_i2 import CHANGE, Scenario, assert_offer_reason, cost, event
 def world(tmp_path):
     database = tmp_path / "synthetic.sqlite3"
     migrate(database)
-    with TestClient(create_app(database)) as client:
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
         yield Scenario(client), database
 
 

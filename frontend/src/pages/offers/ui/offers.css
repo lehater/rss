@@ -1,0 +1,11 @@
+.offer-stack {
+  width: 100%;
+}
+
+.offer-heading {
+  margin-block-start: 0;
+}
+
+.offer-actions {
+  margin-block: 12px;
+}
